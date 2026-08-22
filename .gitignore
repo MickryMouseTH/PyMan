@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Log และไฟล์ที่โปรแกรมสร้างตอนรัน (เฉพาะเครื่อง)
+logs/
+PyMan_config.json
+*.key
+
+# PyInstaller build
+build/
+dist/
+*.spec
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/

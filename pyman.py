@@ -1,0 +1,1789 @@
+#!/usr/bin/env python3
+"""
+PyMan - โปรแกรมทดสอบ API แบบ Postman (ทำงานในเครื่อง ไม่ต้อง login)
+UI ใช้ customtkinter ให้สวยงาม รองรับธีมสว่าง/มืด
+
+ฟีเจอร์หลัก (เทียบ Postman):
+  - ทุก HTTP method, Params/Headers/Body (raw JSON/XML/Text, form-data, urlencoded)
+  - Authorization (No Auth, Bearer, Basic, API Key)
+  - Pre-request Script + Tests (Python, มี object pm แบบ Postman)
+  - Environment variables {{var}}
+  - Response: Pretty / แยกฟิลด์ (Fields) / Raw — จัดรูปแบบ JSON/XML + ระบายสี + เลขบรรทัด
+    แกะ JSON/XML ที่ซ้อนในสตริง, ตัด namespace, ยุบ path ที่ซ้ำ
+  - Copy/Import cURL, History, Collections, Import/Export
+  - บันทึก log ทุกขั้นตอนด้วย LogLibrary (loguru)
+  - คีย์ลัด copy/paste ใช้ได้ทุกภาษา (จับด้วย keycode)
+
+ใช้งาน:  python3 pyman.py   (หรือ ./Run.sh)
+"""
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+import base64
+import shlex
+
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+import xml.dom.minidom as minidom
+
+import requests
+import customtkinter as ctk
+
+# ----------------------- ตั้งค่า Logging ด้วย LogLibrary -----------------------
+from LogLibrary import Load_Config, Loguru_Logging
+
+Program_Name = "PyMan"
+Program_Version = "1.1.0"
+
+default_config = {
+    "log_Level": "DEBUG",
+    "Log_Console": 1,
+    "log_Backup": 90,
+    "Log_Size": "10 MB",
+    "Default_Timeout": 60,
+    "Verify_SSL": 1,
+    "Follow_Redirects": 1,
+    "Theme": "dark",
+}
+
+config = Load_Config(default_config, Program_Name)
+logger = Loguru_Logging(config, Program_Name, Program_Version)
+
+APP_DIR = os.path.join(os.path.expanduser("~"), ".pyman")
+HISTORY_FILE = os.path.join(APP_DIR, "history.json")
+COLLECTION_FILE = os.path.join(APP_DIR, "collections.json")
+ENV_FILE = os.path.join(APP_DIR, "environments.json")
+SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
+
+HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+MONO = ("Menlo", 13)
+
+# path ของโลโก้ — รองรับทั้งรันปกติ และ .exe ที่ frozen
+# (PyInstaller onefile จะแตกไฟล์ที่แนบ (--add-data) ไว้ใน sys._MEIPASS)
+def _find_logo():
+    candidates = []
+    if getattr(sys, "frozen", False):
+        candidates.append(os.path.join(getattr(sys, "_MEIPASS", ""), "AppLogo.png"))
+        candidates.append(os.path.join(os.path.dirname(sys.executable), "AppLogo.png"))
+    else:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "AppLogo.png"))
+    for c in candidates:
+        if c and os.path.exists(c):
+            return c
+    return candidates[-1] if candidates else "AppLogo.png"
+
+LOGO_PATH = _find_logo()
+
+# ---------- ชุดสีสำหรับ CodeText / Treeview / syntax (ให้เข้ากับ CTk) ----------
+THEMES = {
+    "light": {
+        "text_bg": "#ffffff", "text_fg": "#24292e",
+        "gutter_bg": "#eef0f2", "gutter_fg": "#9aa0a6",
+        "select_bg": "#cfe4ff", "insert": "#24292e",
+        "tree_bg": "#f0f1f3", "tree_fg": "#24292e", "tree_sel": "#3b8ed0",
+        "panel": "#dbdbdb",
+        "syntax": {
+            "json_key": "#a11", "json_str": "#087f23", "json_num": "#005cc5",
+            "json_kw": "#aa0d91", "json_punct": "#6a737d",
+            "xml_tag": "#22863a", "xml_attr": "#6f42c1", "xml_str": "#032f62",
+        },
+    },
+    "dark": {
+        "text_bg": "#1d1e20", "text_fg": "#d4d4d4",
+        "gutter_bg": "#252629", "gutter_fg": "#6e7681",
+        "select_bg": "#2f5b87", "insert": "#d4d4d4",
+        "tree_bg": "#2b2b2b", "tree_fg": "#dcdcdc", "tree_sel": "#1f6aa5",
+        "panel": "#2b2b2b",
+        "syntax": {
+            "json_key": "#9cdcfe", "json_str": "#ce9178", "json_num": "#b5cea8",
+            "json_kw": "#569cd6", "json_punct": "#808080",
+            "xml_tag": "#569cd6", "xml_attr": "#9cdcfe", "xml_str": "#ce9178",
+        },
+    },
+}
+
+
+# ---------- helper สำหรับเก็บไฟล์ ----------
+
+def ensure_dir():
+    os.makedirs(APP_DIR, exist_ok=True)
+
+
+def load_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        logger.debug("โหลดไฟล์สำเร็จ: {} ({} รายการ)", path,
+                     len(data) if isinstance(data, (list, dict)) else "-")
+        return data
+    except FileNotFoundError:
+        logger.debug("ยังไม่มีไฟล์ {} ใช้ค่าเริ่มต้น", path)
+        return default
+    except Exception as e:
+        logger.exception("อ่านไฟล์ {} ไม่สำเร็จ: {}", path, e)
+        return default
+
+
+def save_json(path, data):
+    ensure_dir()
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.debug("บันทึกไฟล์สำเร็จ: {}", path)
+    except Exception as e:
+        logger.exception("บันทึกไฟล์ {} ไม่สำเร็จ: {}", path, e)
+
+
+# ---------- ฟังก์ชันจัดรูปแบบ JSON / XML ----------
+
+def format_json(text):
+    return json.dumps(json.loads(text), ensure_ascii=False, indent=2)
+
+
+def minify_json(text):
+    return json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
+
+
+def format_xml(text):
+    dom = minidom.parseString(text.strip())
+    pretty = dom.toprettyxml(indent="  ")
+    lines = [ln for ln in pretty.split("\n") if ln.strip()]
+    return "\n".join(lines)
+
+
+def minify_xml(text):
+    dom = minidom.parseString(text.strip())
+    return re.sub(r">\s+<", "><", dom.toxml()).strip()
+
+
+def detect_format(text, content_type=""):
+    """เดาว่าเป็น json / xml / text — ดูเนื้อหาจริงก่อน (เชื่อถือได้กว่า Content-Type)"""
+    s = (text or "").lstrip()
+    if s[:1] in "{[":
+        return "json"
+    if s[:1] == "<":
+        return "xml"
+    ct = (content_type or "").lower()
+    if "json" in ct:
+        return "json"
+    if "xml" in ct or "html" in ct:
+        return "xml"
+    return "text"
+
+
+def beautify_text(text, kind, content_type=""):
+    if not text.strip():
+        return text, "text"
+    if kind == "auto":
+        kind = detect_format(text, content_type)
+    try:
+        if kind == "json":
+            return format_json(text), "json"
+        if kind == "xml":
+            return format_xml(text), "xml"
+    except Exception as e:
+        logger.warning("จัดรูปแบบ {} ไม่สำเร็จ: {}", kind, e)
+        raise
+    return text, "text"
+
+
+def _strip_ns(tag):
+    """ตัด namespace ออกจากชื่อ tag/attribute: '{http://...}Name' -> 'Name'"""
+    if isinstance(tag, str) and tag.startswith("{"):
+        return tag.split("}", 1)[1]
+    return tag
+
+
+def xml_to_obj(el):
+    """แปลง element ของ XML เป็น dict/str (ตัด namespace ออก)"""
+    node = {}
+    for ak, av in el.attrib.items():
+        node["@" + _strip_ns(ak)] = av
+    children = list(el)
+    if children:
+        for c in children:
+            tag = _strip_ns(c.tag)
+            child = xml_to_obj(c)
+            if tag in node:
+                if not isinstance(node[tag], list):
+                    node[tag] = [node[tag]]
+                node[tag].append(child)
+            else:
+                node[tag] = child
+        text = (el.text or "").strip()
+        if text:
+            node["#text"] = text
+        return node
+    text = (el.text or "").strip()
+    if node:
+        if text:
+            node["#text"] = text
+        return node
+    return text
+
+
+def parse_xml_obj(text):
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(text.strip())
+    return {_strip_ns(root.tag): xml_to_obj(root)}
+
+
+def unwrap_embedded_json(obj):
+    """แกะค่า string ที่จริงๆ เป็น JSON หรือ XML ซ้อนอยู่ ให้กลายเป็น object (ทุกชั้น)"""
+    if isinstance(obj, dict):
+        return {k: unwrap_embedded_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [unwrap_embedded_json(v) for v in obj]
+    if isinstance(obj, str):
+        s = obj.strip()
+        if s[:1] in "{[" and s[-1:] in "}]":
+            try:
+                return unwrap_embedded_json(json.loads(s))
+            except (ValueError, TypeError):
+                return obj
+        if s[:1] == "<":
+            try:
+                return unwrap_embedded_json(parse_xml_obj(s))
+            except Exception:
+                return obj
+    return obj
+
+
+def format_json_deep(text):
+    return json.dumps(unwrap_embedded_json(json.loads(text)), ensure_ascii=False, indent=2)
+
+
+def response_to_object(text, kind):
+    if kind == "json":
+        return unwrap_embedded_json(json.loads(text))
+    return unwrap_embedded_json(parse_xml_obj(text))
+
+
+def flatten_json(obj, prefix=""):
+    rows = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key = f"{prefix}.{k}" if prefix else str(k)
+            rows.extend(flatten_json(v, key))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            rows.extend(flatten_json(v, f"{prefix}[{i}]"))
+    else:
+        rows.append((prefix, obj))
+    return rows
+
+
+def _collapse_repeats(segs):
+    """ยุบบล็อก path ที่ซ้ำติดกัน เช่น [A,B,C,D,A,B,C,D,E] -> [A,B,C,D,E]"""
+    result = list(segs)
+    changed = True
+    while changed:
+        changed = False
+        n = len(result)
+        for size in range(n // 2, 0, -1):
+            for i in range(0, n - 2 * size + 1):
+                if result[i:i + size] == result[i + size:i + 2 * size]:
+                    result = result[:i + size] + result[i + 2 * size:]
+                    changed = True
+                    break
+            if changed:
+                break
+    return result
+
+
+def _shorten_path(path):
+    segs = [_strip_ns(s) for s in path.split(".")]
+    return ".".join(_collapse_repeats(segs))
+
+
+def format_fields(text, kind):
+    """มุมมองแยกฟิลด์ 'key = value' จัดคอลัมน์ ตัด namespace + ยุบ path ซ้ำ"""
+    if kind not in ("json", "xml"):
+        return text
+    rows = [(_shorten_path(k), v) for k, v in flatten_json(response_to_object(text, kind))]
+    if not rows:
+        return "(ไม่มีข้อมูล)"
+    width = max(len(str(k)) for k, _ in rows)
+    lines = []
+    for k, v in rows:
+        if v is None:
+            v = "null"
+        elif isinstance(v, bool):
+            v = "true" if v else "false"
+        lines.append(f"{str(k).ljust(width)} = {v}")
+    return "\n".join(lines)
+
+
+# ---------- ตารางคีย์-ค่าที่แก้ไขได้ (customtkinter) ----------
+
+class KeyValueTable(ctk.CTkScrollableFrame):
+    """ตาราง key/value จัดด้วย grid เดียวกันทั้งหัวคอลัมน์และแถว
+    (หัว 'Key'/'Value' ตรงแนวช่องกรอกเสมอ) พื้นหลังโปร่งใสกลืนกับแท็บ"""
+
+    def __init__(self, master, columns=("Key", "Value"), **kw):
+        # ใช้สีพื้นเดียวกับ CTkTabview (['gray86','gray17']) จึงกลืนกับแท็บ
+        # และ label หัวคอลัมน์แสดงผลถูกต้อง (ถ้าใช้ transparent จะเกิดกล่องเข้มผิดธีม)
+        super().__init__(master, corner_radius=0, **kw)
+        self.rows = []
+
+        self.grid_columnconfigure(1, weight=1, uniform="kv")
+        self.grid_columnconfigure(2, weight=2, uniform="kv")
+
+        ctk.CTkLabel(self, text="", width=26).grid(row=0, column=0)
+        ctk.CTkLabel(self, text=columns[0], anchor="w").grid(row=0, column=1, sticky="w", padx=6, pady=(2, 4))
+        ctk.CTkLabel(self, text=columns[1], anchor="w").grid(row=0, column=2, sticky="w", padx=6, pady=(2, 4))
+
+        self.add_row()
+
+    def add_row(self, key="", value="", enabled=True):
+        var = tk.BooleanVar(value=enabled)
+        chk = ctk.CTkCheckBox(self, text="", width=24, variable=var)
+        key_entry = ctk.CTkEntry(self, placeholder_text="key")
+        if key:
+            key_entry.insert(0, key)
+        value_entry = ctk.CTkEntry(self, placeholder_text="value")
+        if value:
+            value_entry.insert(0, value)
+
+        row = {"enabled": var, "key": key_entry, "value": value_entry, "chk": chk}
+        del_btn = ctk.CTkButton(self, text="✕", width=28, fg_color="transparent",
+                                hover_color=("#d0d0d0", "#3a3a3a"), text_color=("gray40", "gray70"),
+                                command=lambda: self.remove_row(row))
+        row["del"] = del_btn
+
+        def on_type(event=None):
+            if row is self.rows[-1] and (key_entry.get() or value_entry.get()):
+                self.add_row()
+
+        key_entry.bind("<KeyRelease>", on_type)
+        value_entry.bind("<KeyRelease>", on_type)
+
+        self.rows.append(row)
+        self._regrid()
+
+    def _regrid(self):
+        for i, row in enumerate(self.rows, start=1):
+            row["chk"].grid(row=i, column=0, padx=(4, 2), pady=3)
+            row["key"].grid(row=i, column=1, sticky="ew", padx=6, pady=3)
+            row["value"].grid(row=i, column=2, sticky="ew", padx=6, pady=3)
+            row["del"].grid(row=i, column=3, padx=(2, 6), pady=3)
+
+    def remove_row(self, row):
+        if len(self.rows) <= 1:
+            row["key"].delete(0, "end")
+            row["value"].delete(0, "end")
+            return
+        for key in ("chk", "key", "value", "del"):
+            row[key].destroy()
+        self.rows.remove(row)
+        self._regrid()
+
+    def get_pairs(self, only_enabled=True):
+        result = []
+        for r in self.rows:
+            k = r["key"].get().strip()
+            if not k:
+                continue
+            if only_enabled and not r["enabled"].get():
+                continue
+            result.append((k, r["value"].get()))
+        return result
+
+    def set_pairs(self, pairs):
+        for r in list(self.rows):
+            for key in ("chk", "key", "value", "del"):
+                r[key].destroy()
+        self.rows = []
+        for item in pairs:
+            if isinstance(item, dict):
+                self.add_row(item.get("key", ""), item.get("value", ""), item.get("enabled", True))
+            else:
+                self.add_row(item[0], item[1])
+        self.add_row()
+
+    def to_list(self):
+        out = []
+        for r in self.rows:
+            k = r["key"].get().strip()
+            if not k:
+                continue
+            out.append({"key": k, "value": r["value"].get(), "enabled": r["enabled"].get()})
+        return out
+
+
+# ---------- ช่องแสดงโค้ด: เลขบรรทัด + ระบายสี JSON/XML ----------
+
+class CodeText(ctk.CTkFrame):
+    _TAGS = ("json_key", "json_str", "json_num", "json_kw", "json_punct",
+             "xml_tag", "xml_attr", "xml_str")
+
+    def __init__(self, master, wrap="none", height=None, palette=None, **kw):
+        super().__init__(master, fg_color="transparent", **kw)
+        self._palette = palette or THEMES["dark"]
+        self._last_kind = ""
+
+        self.linenumbers = tk.Text(self, width=4, padx=4, takefocus=0, border=0,
+                                   font=MONO, wrap="none", state="disabled", cursor="arrow",
+                                   highlightthickness=0)
+        self.linenumbers.pack(side="left", fill="y")
+
+        self._yscroll = ctk.CTkScrollbar(self, command=self._on_scrollbar)
+        self._yscroll.pack(side="right", fill="y")
+
+        opts = dict(wrap=wrap, font=MONO, undo=True, border=0, highlightthickness=0)
+        if height:
+            opts["height"] = height
+        self.text = tk.Text(self, **opts, **kw)
+        self.text.pack(side="left", fill="both", expand=True)
+        self.text.config(yscrollcommand=self._on_textscroll)
+
+        self.apply_theme(self._palette)
+        self.text.bind("<KeyRelease>", lambda e: self._update_linenumbers())
+        self._update_linenumbers()
+
+    def _on_scrollbar(self, *args):
+        self.text.yview(*args)
+        self.linenumbers.yview(*args)
+
+    def _on_textscroll(self, first, last):
+        self._yscroll.set(first, last)
+        self.linenumbers.yview_moveto(first)
+
+    def _update_linenumbers(self):
+        count = int(self.text.index("end-1c").split(".")[0])
+        nums = "\n".join(str(i) for i in range(1, count + 1))
+        self.linenumbers.config(state="normal")
+        self.linenumbers.delete("1.0", "end")
+        self.linenumbers.insert("1.0", nums)
+        self.linenumbers.config(state="disabled")
+        self.linenumbers.yview_moveto(self.text.yview()[0])
+
+    def apply_theme(self, palette):
+        self._palette = palette
+        self.text.config(background=palette["text_bg"], foreground=palette["text_fg"],
+                         insertbackground=palette["insert"], selectbackground=palette["select_bg"])
+        self.linenumbers.config(background=palette["gutter_bg"], foreground=palette["gutter_fg"])
+        for tag, color in palette["syntax"].items():
+            self.text.tag_config(tag, foreground=color)
+        if self._last_kind:
+            self.highlight(self._last_kind)
+
+    def clear_tags(self):
+        for tag in self._TAGS:
+            self.text.tag_remove(tag, "1.0", "end")
+
+    def _tag(self, start, end, tag):
+        self.text.tag_add(tag, f"1.0+{start}c", f"1.0+{end}c")
+
+    def highlight(self, kind):
+        self._last_kind = kind
+        self.clear_tags()
+        try:
+            content = self.text.get("1.0", "end-1c")
+            if kind == "json":
+                self._highlight_json(content)
+            elif kind == "xml":
+                self._highlight_xml(content)
+        except Exception as e:
+            logger.debug("highlight ({}) ล้มเหลว: {}", kind, e)
+
+    def _highlight_json(self, s):
+        for m in re.finditer(r'"(?:\\.|[^"\\])*"', s):
+            is_key = re.match(r'\s*:', s[m.end():])
+            self._tag(m.start(), m.end(), "json_key" if is_key else "json_str")
+        for m in re.finditer(r'-?\b\d+\.?\d*(?:[eE][+-]?\d+)?\b', s):
+            self._tag(m.start(), m.end(), "json_num")
+        for m in re.finditer(r'\b(?:true|false|null)\b', s):
+            self._tag(m.start(), m.end(), "json_kw")
+        self.text.tag_raise("json_str")
+        self.text.tag_raise("json_key")
+
+    def _highlight_xml(self, s):
+        for m in re.finditer(r'</?([\w:.\-]+)', s):
+            self._tag(m.start(1), m.end(1), "xml_tag")
+        for m in re.finditer(r'([\w:.\-]+)=', s):
+            self._tag(m.start(1), m.end(1), "xml_attr")
+        for m in re.finditer(r'"[^"]*"', s):
+            self._tag(m.start(), m.end(), "xml_str")
+
+    def get(self, *a):
+        return self.text.get(*a)
+
+    def delete(self, *a):
+        r = self.text.delete(*a)
+        self._update_linenumbers()
+        return r
+
+    def insert(self, *a):
+        r = self.text.insert(*a)
+        self._update_linenumbers()
+        return r
+
+
+# ---------- object แบบ pm ของ Postman สำหรับใช้ใน script ----------
+
+class PMResponse:
+    def __init__(self, resp, elapsed_ms):
+        self._resp = resp
+        self.code = resp.status_code
+        self.status = resp.reason
+        self.time_ms = elapsed_ms
+        self.headers = dict(resp.headers)
+        self.text = resp.text
+
+    def json(self):
+        return self._resp.json()
+
+
+class PMEnvironment:
+    def __init__(self, app):
+        self._app = app
+
+    def get(self, key):
+        active = self._app.environments.get("active", "No Environment")
+        return self._app.environments.get("envs", {}).get(active, {}).get(key)
+
+    def set(self, key, value):
+        active = self._app.environments.get("active", "No Environment")
+        if active == "No Environment":
+            logger.warning("script พยายาม set ตัวแปร '{}' แต่ยังไม่ได้เลือก environment", key)
+            return
+        self._app.environments.setdefault("envs", {}).setdefault(active, {})[key] = str(value)
+        save_json(ENV_FILE, self._app.environments)
+        logger.debug("script ตั้งค่า env {}={} ใน '{}'", key, value, active)
+
+
+class PM:
+    def __init__(self, app, response=None):
+        self.environment = PMEnvironment(app)
+        self.response = response
+        self.tests = []
+
+    def test(self, name, condition):
+        try:
+            passed = bool(condition() if callable(condition) else condition)
+            self.tests.append((name, passed, ""))
+        except Exception as e:
+            self.tests.append((name, False, str(e)))
+
+    def expect(self, value):
+        class _Expect:
+            def to_equal(self, other):
+                assert value == other, f"{value!r} != {other!r}"
+
+            def to_be_true(self):
+                assert bool(value), f"{value!r} ไม่เป็น True"
+
+            def to_contain(self, item):
+                assert item in value, f"{item!r} ไม่อยู่ใน response"
+        return _Expect()
+
+
+# ---------- แอปหลัก ----------
+
+class PyManApp(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+
+        ensure_dir()
+        self.history = load_json(HISTORY_FILE, [])
+        self.collections = self._migrate_collections(load_json(COLLECTION_FILE, []))
+        self.environments = load_json(ENV_FILE, {"active": "No Environment", "envs": {}})
+        self.settings = load_json(SETTINGS_FILE, {})
+        self.theme_name = self.settings.get("theme", str(config.get("Theme", "dark")))
+        if self.theme_name not in THEMES:
+            self.theme_name = "dark"
+
+        ctk.set_appearance_mode(self.theme_name)
+        ctk.set_default_color_theme("blue")
+
+        self.title(f"{Program_Name} v{Program_Version} — API Client (ไม่ต้อง login)")
+        self.geometry("1240x860")
+        self.minsize(960, 660)
+        self._set_app_logo()
+
+        logger.info("เริ่มต้น GUI (customtkinter, theme={})", self.theme_name)
+
+        self.verify_ssl = tk.BooleanVar(value=bool(config.get("Verify_SSL", 1)))
+        self.follow_redirects = tk.BooleanVar(value=bool(config.get("Follow_Redirects", 1)))
+        self.timeout_var = tk.StringVar(value=str(config.get("Default_Timeout", 60)))
+        self.method_var = tk.StringVar(value="GET")
+
+        self._code_widgets = []
+
+        self._build_ui()
+        self._setup_clipboard_shortcuts()
+        self._refresh_sidebar()
+        self._refresh_env_combo()
+        self.apply_theme(self.theme_name)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        logger.info("GUI พร้อมใช้งาน")
+
+    def _set_app_logo(self):
+        """ตั้ง icon ของหน้าต่างจาก AppLogo.png (best effort)"""
+        self._logo_image = None
+        if not os.path.exists(LOGO_PATH):
+            logger.warning("ไม่พบไฟล์โลโก้: {}", LOGO_PATH)
+            return
+        try:
+            img = tk.PhotoImage(file=LOGO_PATH)
+            self._logo_iconphoto = img
+            self.iconphoto(True, img)
+            logger.info("ตั้ง app logo จาก {}", LOGO_PATH)
+        except Exception as e:
+            logger.warning("ตั้ง app logo ไม่สำเร็จ: {}", e)
+
+    def _add_logo_widget(self, parent):
+        """แสดงโลโก้เล็กๆ ที่แถบบนซ้าย (ถ้ามีไฟล์)"""
+        if not os.path.exists(LOGO_PATH):
+            return
+        try:
+            from PIL import Image
+            img = Image.open(LOGO_PATH)
+            self._logo_ctk = ctk.CTkImage(light_image=img, dark_image=img, size=(26, 26))
+            ctk.CTkLabel(parent, image=self._logo_ctk, text="").pack(side="left", padx=(8, 4))
+        except Exception as e:
+            logger.debug("แสดงโลโก้บนแถบบนไม่สำเร็จ (ข้ามได้): {}", e)
+
+    # ---------------- UI ----------------
+    def _build_ui(self):
+        topbar = ctk.CTkFrame(self)
+        topbar.pack(fill="x", padx=10, pady=(10, 0))
+        self._add_logo_widget(topbar)
+        ctk.CTkLabel(topbar, text="Environment:").pack(side="left", padx=(8, 4))
+        self.env_var = tk.StringVar(value="No Environment")
+        self.env_menu = ctk.CTkOptionMenu(topbar, variable=self.env_var, width=190,
+                                          values=["No Environment"], command=self._on_env_change)
+        self.env_menu.pack(side="left", padx=4)
+        ctk.CTkButton(topbar, text="จัดการ Env…", width=90, command=self._manage_env).pack(side="left", padx=4)
+
+        ctk.CTkButton(topbar, text="Export", width=70, command=self._export_collections).pack(side="right", padx=(4, 8))
+        ctk.CTkButton(topbar, text="Import", width=70, command=self._import_collections).pack(side="right", padx=4)
+        self.theme_menu = ctk.CTkOptionMenu(topbar, width=120, values=["สว่าง (Light)", "มืด (Dark)"],
+                                            command=self._on_theme_change)
+        self.theme_menu.set("มืด (Dark)" if self.theme_name == "dark" else "สว่าง (Light)")
+        self.theme_menu.pack(side="right", padx=4)
+        ctk.CTkLabel(topbar, text="Theme:").pack(side="right", padx=(8, 2))
+        ctk.CTkCheckBox(topbar, text="Verify SSL", variable=self.verify_ssl, width=90).pack(side="right", padx=6)
+        ctk.CTkCheckBox(topbar, text="Follow Redirect", variable=self.follow_redirects, width=90).pack(side="right", padx=6)
+        ctk.CTkEntry(topbar, textvariable=self.timeout_var, width=50).pack(side="right", padx=(2, 6))
+        ctk.CTkLabel(topbar, text="Timeout(s):").pack(side="right")
+
+        main = ctk.CTkFrame(self, fg_color="transparent")
+        main.pack(fill="both", expand=True, padx=10, pady=10)
+
+        # ===== ซ้าย: sidebar (ล็อกความกว้างคงที่) =====
+        left = ctk.CTkFrame(main, width=300)
+        left.pack(side="left", fill="y", padx=(0, 8))
+        left.pack_propagate(False)
+
+        col_bar = ctk.CTkFrame(left, fg_color="transparent")
+        col_bar.pack(fill="x", pady=(6, 2), padx=6)
+        ctk.CTkButton(col_bar, text="+ Collection", command=self._new_collection).pack(side="left", expand=True, fill="x", padx=2)
+        ctk.CTkButton(col_bar, text="เปลี่ยนชื่อ", command=self._rename_selected).pack(side="left", expand=True, fill="x", padx=2)
+
+        tree_wrap = ctk.CTkFrame(left)
+        tree_wrap.pack(fill="both", expand=True, padx=6, pady=2)
+        self.tree = ttk.Treeview(tree_wrap, show="tree", selectmode="browse")
+        self.tree.pack(fill="both", expand=True, side="left")
+        tsb = ctk.CTkScrollbar(tree_wrap, command=self.tree.yview)
+        tsb.pack(side="right", fill="y")
+        self.tree.configure(yscrollcommand=tsb.set)
+        self.tree.bind("<Double-1>", lambda e: self._load_selected())
+        self.tree.bind("<Button-2>", self._tree_context_menu)
+        self.tree.bind("<Button-3>", self._tree_context_menu)
+
+        btns = ctk.CTkFrame(left, fg_color="transparent")
+        btns.pack(fill="x", pady=6, padx=6)
+        ctk.CTkButton(btns, text="โหลด", command=self._load_selected).pack(side="left", expand=True, fill="x", padx=2)
+        ctk.CTkButton(btns, text="ลบ", command=self._delete_selected).pack(side="left", expand=True, fill="x", padx=2)
+        ctk.CTkButton(btns, text="ล้าง History", command=self._clear_history).pack(side="left", expand=True, fill="x", padx=2)
+
+        # ===== ขวา =====
+        right = ctk.CTkFrame(main)
+        right.pack(side="left", fill="both", expand=True)
+
+        urlbar = ctk.CTkFrame(right, fg_color="transparent")
+        urlbar.pack(fill="x", pady=(8, 6), padx=6)
+        ctk.CTkOptionMenu(urlbar, variable=self.method_var, values=HTTP_METHODS, width=110).pack(side="left")
+        self.url_entry = ctk.CTkEntry(urlbar, font=("TkDefaultFont", 13))
+        self.url_entry.insert(0, "https://httpbin.org/get")
+        self.url_entry.pack(side="left", fill="x", expand=True, padx=6)
+        self.url_entry.bind("<Return>", lambda e: self.send_request())
+        self.send_btn = ctk.CTkButton(urlbar, text="Send", width=80, command=self.send_request)
+        self.send_btn.pack(side="left")
+        ctk.CTkButton(urlbar, text="บันทึก", width=64, command=self._save_to_collection).pack(side="left", padx=(6, 0))
+        ctk.CTkButton(urlbar, text="Copy cURL", width=84, command=self._copy_as_curl).pack(side="left", padx=(6, 0))
+        ctk.CTkButton(urlbar, text="Import cURL", width=90, command=self._import_curl).pack(side="left", padx=(6, 0))
+
+        vpaned = tk.PanedWindow(right, orient="vertical", sashwidth=6, bd=0)
+        vpaned.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        self._v_paned = vpaned
+
+        # --- request tabs ---
+        req_frame = ctk.CTkFrame(vpaned)
+        vpaned.add(req_frame, stretch="always", height=320)
+        self.req_tabs = ctk.CTkTabview(req_frame)
+        self.req_tabs.pack(fill="both", expand=True, padx=4, pady=4)
+        for name in ["Params", "Authorization", "Headers", "Body", "Scripts"]:
+            self.req_tabs.add(name)
+
+        self.params_table = KeyValueTable(self.req_tabs.tab("Params"))
+        self.params_table.pack(fill="both", expand=True)
+
+        self._build_auth_tab(self.req_tabs.tab("Authorization"))
+
+        self.headers_table = KeyValueTable(self.req_tabs.tab("Headers"))
+        self.headers_table.pack(fill="both", expand=True)
+
+        self._build_body_tab(self.req_tabs.tab("Body"))
+        self._build_scripts_tab(self.req_tabs.tab("Scripts"))
+
+        # --- response ---
+        resp_frame = ctk.CTkFrame(vpaned)
+        vpaned.add(resp_frame, stretch="always")
+
+        status_bar = ctk.CTkFrame(resp_frame, fg_color="transparent")
+        status_bar.pack(fill="x", pady=(6, 2), padx=6)
+        self.status_label = ctk.CTkLabel(status_bar, text="พร้อมส่ง request", text_color="gray")
+        self.status_label.pack(side="left")
+        self.time_label = ctk.CTkLabel(status_bar, text="")
+        self.time_label.pack(side="left", padx=12)
+        self.size_label = ctk.CTkLabel(status_bar, text="")
+        self.size_label.pack(side="left")
+        ctk.CTkButton(status_bar, text="Save Body…", width=90, command=self._save_response_body).pack(side="right")
+
+        self.resp_tabs = ctk.CTkTabview(resp_frame)
+        self.resp_tabs.pack(fill="both", expand=True, padx=4, pady=(0, 4))
+        for name in ["Body", "Headers", "Cookies", "Test Results"]:
+            self.resp_tabs.add(name)
+
+        body_tab = self.resp_tabs.tab("Body")
+        body_toolbar = ctk.CTkFrame(body_tab, fg_color="transparent")
+        body_toolbar.pack(fill="x")
+        self.resp_view_mode = tk.StringVar(value="Pretty")
+        ctk.CTkRadioButton(body_toolbar, text="Pretty", value="Pretty", variable=self.resp_view_mode,
+                           command=self._render_resp_body).pack(side="left", padx=4)
+        ctk.CTkRadioButton(body_toolbar, text="แยกฟิลด์ (Fields)", value="Fields", variable=self.resp_view_mode,
+                           command=self._render_resp_body).pack(side="left", padx=4)
+        ctk.CTkRadioButton(body_toolbar, text="Raw", value="Raw", variable=self.resp_view_mode,
+                           command=self._render_resp_body).pack(side="left", padx=4)
+        self.resp_fmt_label = ctk.CTkLabel(body_toolbar, text="", text_color="gray")
+        self.resp_fmt_label.pack(side="left", padx=8)
+
+        self.resp_body = CodeText(body_tab, wrap="none", palette=THEMES[self.theme_name])
+        self.resp_body.pack(fill="both", expand=True, pady=(4, 0))
+        self._code_widgets.append(self.resp_body)
+        self._last_resp_text = ""
+        self._last_resp_ctype = ""
+
+        self.resp_headers = ctk.CTkTextbox(self.resp_tabs.tab("Headers"), font=MONO, wrap="word")
+        self.resp_headers.pack(fill="both", expand=True)
+        self.resp_cookies = ctk.CTkTextbox(self.resp_tabs.tab("Cookies"), font=MONO, wrap="word")
+        self.resp_cookies.pack(fill="both", expand=True)
+        self.resp_tests = ctk.CTkTextbox(self.resp_tabs.tab("Test Results"), font=MONO, wrap="word")
+        self.resp_tests.pack(fill="both", expand=True)
+
+    def _build_auth_tab(self, parent):
+        top = ctk.CTkFrame(parent, fg_color="transparent")
+        top.pack(fill="x", pady=8, padx=6)
+        ctk.CTkLabel(top, text="Type:").pack(side="left")
+        self.auth_type = tk.StringVar(value="No Auth")
+        ctk.CTkOptionMenu(top, variable=self.auth_type, width=170,
+                          values=["No Auth", "Bearer Token", "Basic Auth", "API Key"],
+                          command=lambda v: self._render_auth_fields()).pack(side="left", padx=6)
+        self.auth_fields = ctk.CTkFrame(parent, fg_color="transparent")
+        self.auth_fields.pack(fill="x", padx=6, pady=6)
+        self.auth_vars = {}
+        self._render_auth_fields()
+
+    def _render_auth_fields(self):
+        for w in self.auth_fields.winfo_children():
+            w.destroy()
+        self.auth_vars = {}
+        t = self.auth_type.get()
+
+        def field(label, key, show=None):
+            row = ctk.CTkFrame(self.auth_fields, fg_color="transparent")
+            row.pack(fill="x", pady=3)
+            ctk.CTkLabel(row, text=label, width=110, anchor="w").pack(side="left")
+            var = tk.StringVar()
+            ctk.CTkEntry(row, textvariable=var, show=show).pack(side="left", fill="x", expand=True)
+            self.auth_vars[key] = var
+
+        if t == "Bearer Token":
+            field("Token", "token")
+        elif t == "Basic Auth":
+            field("Username", "username")
+            field("Password", "password", show="•")
+        elif t == "API Key":
+            field("Key", "key")
+            field("Value", "value")
+            row = ctk.CTkFrame(self.auth_fields, fg_color="transparent")
+            row.pack(fill="x", pady=3)
+            ctk.CTkLabel(row, text="Add to", width=110, anchor="w").pack(side="left")
+            self.auth_vars["add_to"] = tk.StringVar(value="Header")
+            ctk.CTkOptionMenu(row, variable=self.auth_vars["add_to"], width=140,
+                              values=["Header", "Query Params"]).pack(side="left")
+
+    def _build_body_tab(self, parent):
+        top = ctk.CTkFrame(parent, fg_color="transparent")
+        top.pack(fill="x", pady=4, padx=4)
+        self.body_type = tk.StringVar(value="none")
+        for label in ["none", "raw (JSON)", "raw (XML)", "raw (Text)", "form-data", "x-www-form-urlencoded"]:
+            ctk.CTkRadioButton(top, text=label, value=label, variable=self.body_type,
+                               command=self._render_body).pack(side="left", padx=4)
+        ctk.CTkButton(top, text="Beautify", width=80, command=self._beautify_body).pack(side="right", padx=2)
+        ctk.CTkButton(top, text="Minify", width=70, command=self._minify_body).pack(side="right", padx=2)
+
+        self.body_container = ctk.CTkFrame(parent, fg_color="transparent")
+        self.body_container.pack(fill="both", expand=True, padx=4, pady=4)
+        self.body_raw = CodeText(self.body_container, wrap="none", height=10, palette=THEMES[self.theme_name])
+        self._code_widgets.append(self.body_raw)
+        self.body_form = KeyValueTable(self.body_container)
+        self._render_body()
+
+    def _render_body(self):
+        for w in self.body_container.winfo_children():
+            w.pack_forget()
+        t = self.body_type.get()
+        logger.debug("สลับ body type เป็น: {}", t)
+        if t.startswith("raw"):
+            self.body_raw.pack(fill="both", expand=True)
+        elif t in ("form-data", "x-www-form-urlencoded"):
+            self.body_form.pack(fill="both", expand=True)
+
+    def _body_kind(self):
+        t = self.body_type.get()
+        if "JSON" in t:
+            return "json"
+        if "XML" in t:
+            return "xml"
+        return "auto"
+
+    def _beautify_body(self):
+        if not self.body_type.get().startswith("raw"):
+            messagebox.showinfo("Beautify", "ใช้ได้เฉพาะ body แบบ raw (JSON/XML) เท่านั้น")
+            return
+        text = self.body_raw.get("1.0", "end").rstrip("\n")
+        try:
+            formatted, kind = beautify_text(text, self._body_kind())
+        except Exception as e:
+            messagebox.showerror("Beautify", f"จัดรูปแบบไม่สำเร็จ: {e}")
+            return
+        self.body_raw.delete("1.0", "end")
+        self.body_raw.insert("1.0", formatted)
+        self.body_raw.highlight(kind)
+        logger.info("จัดรูปแบบ request body ({}) สำเร็จ", kind)
+
+    def _minify_body(self):
+        if not self.body_type.get().startswith("raw"):
+            return
+        text = self.body_raw.get("1.0", "end").rstrip("\n")
+        if not text.strip():
+            return
+        kind = self._body_kind()
+        if kind == "auto":
+            kind = detect_format(text)
+        try:
+            result = minify_json(text) if kind == "json" else minify_xml(text) if kind == "xml" else text
+        except Exception as e:
+            logger.warning("ย่อ (minify) request body ไม่สำเร็จ ({}): {}", kind, e)
+            messagebox.showerror("Minify", f"ย่อไม่สำเร็จ: {e}")
+            return
+        self.body_raw.delete("1.0", "end")
+        self.body_raw.insert("1.0", result)
+        self.body_raw.highlight(kind)
+        logger.info("ย่อ (minify) request body ({}) สำเร็จ", kind)
+
+    def _build_scripts_tab(self, parent):
+        ctk.CTkLabel(parent, text="เขียน Python ได้ — object: pm (pm.environment.get/set, pm.response, pm.test)",
+                     text_color="gray").pack(anchor="w", padx=6, pady=(4, 0))
+        ctk.CTkLabel(parent, text="Pre-request Script (รันก่อนส่ง)", anchor="w").pack(fill="x", padx=6)
+        self.pre_script = ctk.CTkTextbox(parent, font=MONO, height=110, wrap="none")
+        self.pre_script.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        ctk.CTkLabel(parent, text="Tests (รันหลังได้ response)", anchor="w").pack(fill="x", padx=6)
+        self.test_script = ctk.CTkTextbox(parent, font=MONO, height=110, wrap="none")
+        self.test_script.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        self.test_script.insert("1.0",
+                                '# ตัวอย่าง:\n'
+                                'pm.test("status 200", pm.response.code == 200)\n'
+                                '# pm.test("มี field id", "id" in pm.response.json())\n')
+
+    # ---------------- ธีม ----------------
+    def _on_theme_change(self, choice=None):
+        self.theme_name = "dark" if "Dark" in self.theme_menu.get() else "light"
+        self.settings["theme"] = self.theme_name
+        save_json(SETTINGS_FILE, self.settings)
+        self.apply_theme(self.theme_name)
+        logger.info("เปลี่ยนธีมเป็น: {}", self.theme_name)
+
+    def apply_theme(self, name):
+        logger.debug("ปรับสี widget ทั้งหมดตามธีม: {}", name)
+        palette = THEMES.get(name, THEMES["dark"])
+        ctk.set_appearance_mode(name)
+
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("Treeview", background=palette["tree_bg"], foreground=palette["tree_fg"],
+                        fieldbackground=palette["tree_bg"], borderwidth=0, rowheight=24)
+        style.map("Treeview", background=[("selected", palette["tree_sel"])],
+                  foreground=[("selected", "#ffffff")])
+
+        vp = getattr(self, "_v_paned", None)
+        if vp is not None:
+            try:
+                vp.config(bg=palette["panel"])
+            except tk.TclError:
+                pass
+
+        for cw in self._code_widgets:
+            cw.apply_theme(palette)
+
+    # ---------------- คีย์ลัด copy/paste (ไม่ขึ้นกับภาษา) ----------------
+    def _setup_clipboard_shortcuts(self):
+        try:
+            ws = self.tk.call("tk", "windowingsystem")
+        except tk.TclError:
+            ws = "x11"
+        keymaps = {
+            "aqua":  {8: "copy", 9: "paste", 7: "cut", 0: "select_all"},
+            "win32": {67: "copy", 86: "paste", 88: "cut", 65: "select_all"},
+            "x11":   {54: "copy", 55: "paste", 53: "cut", 38: "select_all"},
+        }
+        self._clip_actions = keymaps.get(ws, keymaps["x11"])
+        for seq in ("<Control-KeyPress>", "<Command-KeyPress>"):
+            self.bind_all(seq, self._on_clip_shortcut)
+        logger.info("ตั้งคีย์ลัด clipboard สำหรับระบบ '{}' (จับด้วย keycode)", ws)
+
+    def _resolve_clip_action(self, event):
+        """หา action จากหลายสัญญาณ ให้ทำงานได้ทุก layout ภาษา:
+        - keysym ตรงตัว c/v/x/a (แป้นอังกฤษ)
+        - physical keycode: บน macOS ค่า keycode = (physical << 16) | char
+          จึงต้องเทียบทั้ง keycode ตรงๆ (Windows/Linux) และ keycode>>16 (macOS)"""
+        ks = (event.keysym or "").lower()
+        latin = {"c": "copy", "v": "paste", "x": "cut", "a": "select_all"}
+        if ks in latin:
+            return latin[ks]
+        kc = event.keycode
+        for cand in (kc, kc >> 16):
+            if cand in self._clip_actions:
+                return self._clip_actions[cand]
+        return None
+
+    def _on_clip_shortcut(self, event):
+        action = self._resolve_clip_action(event)
+        if not action:
+            return
+        logger.debug("คีย์ลัด clipboard: {} (keysym={} keycode={})", action, event.keysym, event.keycode)
+        w = event.widget
+        try:
+            if action == "copy":
+                w.event_generate("<<Copy>>")
+            elif action == "paste":
+                w.event_generate("<<Paste>>")
+            elif action == "cut":
+                w.event_generate("<<Cut>>")
+            elif action == "select_all":
+                self._select_all_widget(w)
+        except tk.TclError:
+            return
+        return "break"
+
+    def _select_all_widget(self, w):
+        try:
+            if isinstance(w, tk.Text):
+                w.tag_add("sel", "1.0", "end-1c")
+                w.mark_set("insert", "1.0")
+            else:
+                w.select_range(0, "end")
+                w.icursor("end")
+        except (tk.TclError, AttributeError):
+            pass
+
+    # ---------------- environment ----------------
+    def _refresh_env_combo(self):
+        names = ["No Environment"] + list(self.environments.get("envs", {}).keys())
+        self.env_menu.configure(values=names)
+        active = self.environments.get("active", "No Environment")
+        if active not in names:
+            active = "No Environment"
+        self.env_var.set(active)
+
+    def _on_env_change(self, choice=None):
+        self.environments["active"] = self.env_var.get()
+        save_json(ENV_FILE, self.environments)
+        logger.info("เปลี่ยน environment เป็น '{}'", self.env_var.get())
+
+    def _resolve_vars(self, text):
+        if not text:
+            return text
+        active = self.environments.get("active", "No Environment")
+        env = self.environments.get("envs", {}).get(active, {})
+        for k, v in env.items():
+            token = "{{" + k + "}}"
+            if token in text:
+                text = text.replace(token, str(v))
+                logger.debug("แทนค่าตัวแปร '{}' จาก environment '{}'", k, active)
+        return text
+
+    def _manage_env(self):
+        logger.debug("เปิดหน้าจัดการ environment")
+        win = ctk.CTkToplevel(self)
+        win.title("จัดการ Environments")
+        win.geometry("600x480")
+        win.transient(self)
+        win.after(200, win.lift)
+
+        left = ctk.CTkFrame(win)
+        left.pack(side="left", fill="y", padx=8, pady=8)
+        ctk.CTkLabel(left, text="Environments").pack()
+        pal = THEMES[self.theme_name]
+        env_list = tk.Listbox(left, width=22, highlightthickness=0, activestyle="none",
+                              bg=pal["tree_bg"], fg=pal["tree_fg"], borderwidth=0,
+                              selectbackground=pal["tree_sel"], selectforeground="#ffffff")
+        env_list.pack(fill="y", expand=True, padx=6, pady=6)
+
+        right = ctk.CTkFrame(win)
+        right.pack(side="left", fill="both", expand=True, padx=8, pady=8)
+        ctk.CTkLabel(right, text="ตัวแปร (key = value ต่อบรรทัด)").pack(anchor="w")
+        var_text = ctk.CTkTextbox(right, font=MONO)
+        var_text.pack(fill="both", expand=True)
+
+        state = {"current": None}
+
+        def refresh_list():
+            env_list.delete(0, "end")
+            for name in self.environments.get("envs", {}):
+                env_list.insert("end", name)
+
+        def load_env(event=None):
+            sel = env_list.curselection()
+            if not sel:
+                return
+            name = env_list.get(sel[0])
+            state["current"] = name
+            env = self.environments["envs"].get(name, {})
+            var_text.delete("1.0", "end")
+            var_text.insert("1.0", "\n".join(f"{k} = {v}" for k, v in env.items()))
+
+        def save_current():
+            if not state["current"]:
+                return
+            env = {}
+            for line in var_text.get("1.0", "end").strip().splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    env[k.strip()] = v.strip()
+            self.environments["envs"][state["current"]] = env
+            save_json(ENV_FILE, self.environments)
+            self._refresh_env_combo()
+            logger.info("บันทึก environment '{}' ({} ตัวแปร)", state["current"], len(env))
+
+        def new_env():
+            name = self._ask_string("Environment ใหม่", "ชื่อ:", parent=win)
+            if name:
+                self.environments.setdefault("envs", {})[name] = {}
+                save_json(ENV_FILE, self.environments)
+                refresh_list()
+                self._refresh_env_combo()
+                logger.info("สร้าง environment ใหม่: '{}'", name)
+
+        def del_env():
+            if state["current"] and state["current"] in self.environments["envs"]:
+                logger.info("ลบ environment '{}'", state["current"])
+                del self.environments["envs"][state["current"]]
+                save_json(ENV_FILE, self.environments)
+                state["current"] = None
+                var_text.delete("1.0", "end")
+                refresh_list()
+                self._refresh_env_combo()
+
+        env_list.bind("<<ListboxSelect>>", load_env)
+        b = ctk.CTkFrame(right, fg_color="transparent")
+        b.pack(fill="x", pady=6)
+        ctk.CTkButton(b, text="บันทึก", command=save_current).pack(side="left", expand=True, fill="x", padx=2)
+        ctk.CTkButton(b, text="ใหม่", command=new_env).pack(side="left", expand=True, fill="x", padx=2)
+        ctk.CTkButton(b, text="ลบ", command=del_env).pack(side="left", expand=True, fill="x", padx=2)
+        refresh_list()
+
+    # ---------------- ส่ง request ----------------
+    def send_request(self):
+        """เริ่มส่ง request: อ่านค่าจาก widget ทั้งหมดใน main thread (snapshot)
+        แล้วส่งให้ worker thread — Tkinter ไม่ thread-safe จึงห้ามอ่าน widget จาก thread อื่น"""
+        logger.debug("ผู้ใช้สั่งส่ง request")
+        try:
+            snap = self._collect_request_snapshot()
+        except Exception as e:
+            logger.exception("รวบรวมข้อมูล request ไม่สำเร็จ: {}", e)
+            self._show_error(f"{type(e).__name__}: {e}")
+            return
+        self.send_btn.configure(state="disabled", text="กำลังส่ง…")
+        self.status_label.configure(text="กำลังส่ง request…", text_color="orange")
+        threading.Thread(target=self._do_send, args=(snap,), daemon=True).start()
+
+    def _collect_request_snapshot(self):
+        """อ่านค่า widget ทุกช่องใน main thread คืนเป็น dict ธรรมดาสำหรับ worker"""
+        try:
+            timeout = float(self.timeout_var.get())
+            if timeout <= 0:
+                raise ValueError(f"timeout ต้องมากกว่า 0 (ได้ {timeout})")
+        except ValueError:
+            timeout = float(config.get("Default_Timeout", 60) or 60)
+            logger.warning("ค่า timeout ไม่ถูกต้อง ใช้ค่าเริ่มต้น {} วินาที", timeout)
+        snap = {
+            "method": self.method_var.get(),
+            "url": self.url_entry.get().strip(),
+            "params": self.params_table.get_pairs(),
+            "headers": self.headers_table.get_pairs(),
+            "auth_type": self.auth_type.get(),
+            "auth": {k: v.get() for k, v in self.auth_vars.items()},
+            "body_type": self.body_type.get(),
+            "body_raw": self.body_raw.get("1.0", "end").rstrip("\n"),
+            "body_form": self.body_form.get_pairs(),
+            "pre_code": self.pre_script.get("1.0", "end").strip(),
+            "test_code": self.test_script.get("1.0", "end").strip(),
+            "timeout": timeout,
+            "verify": self.verify_ssl.get(),
+            "redirects": self.follow_redirects.get(),
+            "history_request": self._current_request(),
+        }
+        logger.debug("snapshot: {} {} (params={} headers={} body={} timeout={}s verify={} redirect={})",
+                     snap["method"], snap["url"], len(snap["params"]), len(snap["headers"]),
+                     snap["body_type"], snap["timeout"], snap["verify"], snap["redirects"])
+        return snap
+
+    def _run_pre_script(self, pm, code):
+        if not code:
+            logger.debug("ไม่มี pre-request script ข้าม")
+            return
+        logger.debug("รัน pre-request script ({} ตัวอักษร)", len(code))
+        try:
+            exec(code, {"pm": pm, "__builtins__": __builtins__})
+            logger.info("pre-request script รันสำเร็จ")
+        except Exception as e:
+            logger.exception("pre-request script ผิดพลาด: {}", e)
+            raise
+
+    def _run_tests(self, pm, code):
+        if not code:
+            logger.debug("ไม่มี test script ข้าม")
+            return []
+        logger.debug("รัน test script ({} ตัวอักษร)", len(code))
+        try:
+            exec(code, {"pm": pm, "__builtins__": __builtins__})
+        except Exception as e:
+            logger.exception("test script ผิดพลาด: {}", e)
+            pm.tests.append(("(script error)", False, str(e)))
+        for name, ok, msg in pm.tests:
+            logger.debug("pm.test '{}' -> {}{}", name, "PASS" if ok else "FAIL",
+                         f" ({msg})" if msg else "")
+        return pm.tests
+
+    @staticmethod
+    def _has_header(headers, name):
+        """เช็คว่ามี header ชื่อนี้แล้วหรือยัง (ไม่สนตัวพิมพ์เล็ก/ใหญ่)"""
+        return any(k.lower() == name.lower() for k in headers)
+
+    def _do_send(self, snap):
+        req_id = time.strftime("%H%M%S")
+        try:
+            pm = PM(self, response=None)
+            self._run_pre_script(pm, snap["pre_code"])
+
+            method = snap["method"]
+            url = self._resolve_vars(snap["url"])
+            logger.info("[{}] ส่ง {} {}", req_id, method, url)
+
+            params = [(self._resolve_vars(k), self._resolve_vars(v))
+                      for k, v in snap["params"]]
+            headers = {self._resolve_vars(k): self._resolve_vars(v)
+                       for k, v in snap["headers"]}
+            self._apply_auth(headers, params, snap["auth_type"], snap["auth"])
+            logger.debug("[{}] headers={} params={}", req_id, list(headers.keys()), len(params))
+
+            data = jsonb = None
+            bt = snap["body_type"]
+            if bt == "raw (JSON)":
+                raw = self._resolve_vars(snap["body_raw"].strip())
+                if raw:
+                    try:
+                        jsonb = json.loads(raw)
+                    except json.JSONDecodeError:
+                        logger.warning("[{}] body ไม่ใช่ JSON ถูกต้อง ส่งเป็น text แทน", req_id)
+                        data = raw.encode("utf-8")
+                    if not self._has_header(headers, "Content-Type"):
+                        headers["Content-Type"] = "application/json"
+            elif bt == "raw (XML)":
+                raw = self._resolve_vars(snap["body_raw"])
+                if raw:
+                    data = raw.encode("utf-8")
+                    if not self._has_header(headers, "Content-Type"):
+                        headers["Content-Type"] = "application/xml"
+            elif bt == "raw (Text)":
+                data = self._resolve_vars(snap["body_raw"]).encode("utf-8")
+            elif bt == "x-www-form-urlencoded":
+                data = [(self._resolve_vars(k), self._resolve_vars(v)) for k, v in snap["body_form"]]
+            elif bt == "form-data":
+                data = {self._resolve_vars(k): self._resolve_vars(v) for k, v in snap["body_form"]}
+            logger.debug("[{}] body type={} ({} bytes)", req_id, bt,
+                         len(data) if isinstance(data, bytes) else "-")
+
+            start = time.time()
+            resp = requests.request(
+                method, url,
+                params=params or None,
+                headers=headers or None,
+                json=jsonb,
+                data=data,
+                timeout=snap["timeout"],
+                allow_redirects=snap["redirects"],
+                verify=snap["verify"],
+            )
+            elapsed = (time.time() - start) * 1000
+            logger.info("[{}] ได้ response {} {} ใน {:.0f} ms ({} bytes, {})",
+                        req_id, resp.status_code, resp.reason, elapsed, len(resp.content),
+                        resp.headers.get("Content-Type", "?"))
+            if resp.history:
+                logger.debug("[{}] ผ่าน redirect {} ครั้ง: {}", req_id, len(resp.history),
+                             [r.status_code for r in resp.history])
+
+            pm.response = PMResponse(resp, elapsed)
+            tests = self._run_tests(pm, snap["test_code"])
+            if tests:
+                passed = sum(1 for _, ok, _ in tests if ok)
+                logger.info("[{}] tests ผ่าน {}/{}", req_id, passed, len(tests))
+
+            self.after(0, lambda: self._show_response(resp, elapsed, tests))
+            self.after(0, lambda: self._add_history(snap["method"], snap["url"],
+                                                    snap["history_request"]))
+
+        except requests.exceptions.Timeout as e:
+            logger.error("[{}] request timeout ({} วินาที): {}", req_id, snap["timeout"], e)
+            self.after(0, lambda: self._show_error(f"Timeout ({snap['timeout']}s): {e}"))
+        except requests.exceptions.SSLError as e:
+            logger.error("[{}] SSL ผิดพลาด (ลองปิด Verify SSL ถ้าเป็น self-signed): {}", req_id, e)
+            self.after(0, lambda: self._show_error(f"SSL Error: {e}"))
+        except requests.exceptions.RequestException as e:
+            logger.error("[{}] request ล้มเหลว: {}", req_id, e)
+            self.after(0, lambda: self._show_error(str(e)))
+        except Exception as e:
+            logger.exception("[{}] ข้อผิดพลาดไม่คาดคิด: {}", req_id, e)
+            self.after(0, lambda: self._show_error(f"{type(e).__name__}: {e}"))
+        finally:
+            self.after(0, lambda: self.send_btn.configure(state="normal", text="Send"))
+
+    def _apply_auth(self, headers, params, auth_type, auth):
+        """ใส่ค่า auth ลง headers/params — รับค่าเป็น dict ธรรมดา (thread-safe)"""
+        t = auth_type
+        if t == "Bearer Token":
+            token = self._resolve_vars(auth.get("token", ""))
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+        elif t == "Basic Auth":
+            u = self._resolve_vars(auth.get("username", ""))
+            p = self._resolve_vars(auth.get("password", ""))
+            token = base64.b64encode(f"{u}:{p}".encode()).decode()
+            headers["Authorization"] = f"Basic {token}"
+        elif t == "API Key":
+            k = self._resolve_vars(auth.get("key", ""))
+            v = self._resolve_vars(auth.get("value", ""))
+            if k:
+                if auth.get("add_to", "Header") == "Header":
+                    headers[k] = v
+                else:
+                    params.append((k, v))
+        if t != "No Auth":
+            logger.debug("ใช้ auth ประเภท: {}", t)
+
+    def _render_resp_body(self):
+        text = self._last_resp_text
+        self.resp_body.delete("1.0", "end")
+        kind = detect_format(text, self._last_resp_ctype)
+        mode = self.resp_view_mode.get()
+        logger.debug("แสดง response body: mode={} kind={} ({} ตัวอักษร)", mode, kind, len(text))
+
+        if mode == "Fields" and kind in ("json", "xml"):
+            try:
+                self.resp_body.insert("1.0", format_fields(text, kind))
+                self.resp_body.highlight("")
+                self.resp_fmt_label.configure(text=f"[{kind.upper()} · แยกฟิลด์]")
+                return
+            except Exception as e:
+                logger.warning("แยกฟิลด์ไม่สำเร็จ: {}", e)
+
+        if mode in ("Pretty", "Fields") and kind in ("json", "xml"):
+            try:
+                if kind == "json":
+                    formatted = format_json_deep(text)
+                else:
+                    formatted, _ = beautify_text(text, kind, self._last_resp_ctype)
+                self.resp_body.insert("1.0", formatted)
+                self.resp_body.highlight(kind)
+                self.resp_fmt_label.configure(text=f"[{kind.upper()}]")
+                return
+            except Exception:
+                pass
+
+        self.resp_body.insert("1.0", text)
+        self.resp_body.highlight(kind if kind in ("json", "xml") else "")
+        self.resp_fmt_label.configure(text=f"[{kind.upper()}]" if kind != "text" else "")
+
+    def _show_response(self, resp, elapsed, tests):
+        color = "#3fb950" if resp.status_code < 400 else "#f85149"
+        self.status_label.configure(text=f"{resp.status_code} {resp.reason}", text_color=color)
+        self.time_label.configure(text=f"⏱ {elapsed:.0f} ms")
+        self.size_label.configure(text=f"📦 {self._fmt_size(len(resp.content))}")
+
+        self._last_resp_text = resp.text
+        self._last_resp_ctype = resp.headers.get("Content-Type", "")
+        self._render_resp_body()
+
+        self.resp_headers.delete("1.0", "end")
+        self.resp_headers.insert("1.0", "\n".join(f"{k}: {v}" for k, v in resp.headers.items()))
+
+        self.resp_cookies.delete("1.0", "end")
+        if resp.cookies:
+            self.resp_cookies.insert("1.0", "\n".join(f"{c.name} = {c.value}" for c in resp.cookies))
+        else:
+            self.resp_cookies.insert("1.0", "(ไม่มี cookies)")
+
+        self.resp_tests.delete("1.0", "end")
+        if tests:
+            lines = []
+            for name, ok, msg in tests:
+                mark = "✅ PASS" if ok else "❌ FAIL"
+                lines.append(f"{mark}  {name}" + (f"   → {msg}" if msg else ""))
+            passed = sum(1 for _, ok, _ in tests if ok)
+            self.resp_tests.insert("1.0", f"ผ่าน {passed}/{len(tests)}\n\n" + "\n".join(lines))
+        else:
+            self.resp_tests.insert("1.0", "(ไม่มี test)")
+
+    def _show_error(self, msg):
+        self.status_label.configure(text="Error", text_color="#f85149")
+        self.time_label.configure(text="")
+        self.size_label.configure(text="")
+        self.resp_fmt_label.configure(text="")
+        self._last_resp_text = f"⚠ ส่ง request ไม่สำเร็จ:\n\n{msg}"
+        self._last_resp_ctype = ""
+        self.resp_body.delete("1.0", "end")
+        self.resp_body.insert("1.0", self._last_resp_text)
+        self.resp_body.highlight("")
+
+    @staticmethod
+    def _fmt_size(n):
+        for unit in ["B", "KB", "MB"]:
+            if n < 1024:
+                return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+            n /= 1024
+        return f"{n:.1f} GB"
+
+    # ---------------- cURL ----------------
+    def _copy_as_curl(self):
+        method = self.method_var.get()
+        url = self.url_entry.get().strip()
+        parts = [f"curl -X {method} {shlex.quote(url)}"]
+        for k, v in self.headers_table.get_pairs():
+            parts.append(f"-H {shlex.quote(f'{k}: {v}')}")
+        headers, params = {}, []
+        self._apply_auth(headers, params, self.auth_type.get(),
+                         {k: v.get() for k, v in self.auth_vars.items()})
+        for k, v in headers.items():
+            parts.append(f"-H {shlex.quote(f'{k}: {v}')}")
+        bt = self.body_type.get()
+        if bt.startswith("raw"):
+            body = self.body_raw.get("1.0", "end").strip()
+            if body:
+                parts.append(f"-d {shlex.quote(body)}")
+        elif bt in ("form-data", "x-www-form-urlencoded"):
+            for k, v in self.body_form.get_pairs():
+                parts.append(f"--data-urlencode {shlex.quote(f'{k}={v}')}")
+        curl = " \\\n  ".join(parts)
+        self.clipboard_clear()
+        self.clipboard_append(curl)
+        logger.info("คัดลอกคำสั่ง cURL ไปยัง clipboard")
+        messagebox.showinfo("Copy as cURL", "คัดลอกไปยัง clipboard แล้ว:\n\n" + curl)
+
+    def _import_curl(self):
+        text = self._ask_string("Import cURL", "วางคำสั่ง curl:", width=70)
+        if not text:
+            return
+        try:
+            self._parse_curl(text)
+            logger.info("import cURL สำเร็จ")
+        except Exception as e:
+            logger.exception("import cURL ไม่สำเร็จ: {}", e)
+            messagebox.showerror("Import cURL", f"แปลงไม่สำเร็จ: {e}")
+
+    def _parse_curl(self, text):
+        tokens = shlex.split(text.replace("\\\n", " "))
+        if tokens and tokens[0] == "curl":
+            tokens = tokens[1:]
+        method, url, headers, body = "GET", "", [], None
+        i = 0
+        while i < len(tokens):
+            t = tokens[i]
+            if t in ("-X", "--request"):
+                method = tokens[i + 1]; i += 2; continue
+            if t in ("-H", "--header"):
+                headers.append(tokens[i + 1]); i += 2; continue
+            if t in ("-d", "--data", "--data-raw", "--data-urlencode", "--data-binary"):
+                body = tokens[i + 1]; i += 2
+                if method == "GET":
+                    method = "POST"
+                continue
+            if t in ("-u", "--user"):
+                i += 2; continue
+            if t in ("--compressed", "-L", "--location", "-k", "--insecure"):
+                i += 1; continue
+            if not t.startswith("-"):
+                url = t
+            i += 1
+
+        self.method_var.set(method.upper())
+        self.url_entry.delete(0, "end")
+        self.url_entry.insert(0, url)
+        hpairs = []
+        for h in headers:
+            if ":" in h:
+                k, v = h.split(":", 1)
+                hpairs.append({"key": k.strip(), "value": v.strip(), "enabled": True})
+        self.headers_table.set_pairs(hpairs)
+        if body is not None:
+            self.body_type.set("raw (JSON)" if body.strip()[:1] in "{[" else "raw (Text)")
+            self._render_body()
+            self.body_raw.delete("1.0", "end")
+            self.body_raw.insert("1.0", body)
+
+    # ---------------- history & collections ----------------
+    def _current_request(self):
+        return {
+            "method": self.method_var.get(),
+            "url": self.url_entry.get(),
+            "params": self.params_table.to_list(),
+            "headers": self.headers_table.to_list(),
+            "auth_type": self.auth_type.get(),
+            "auth": {k: v.get() for k, v in self.auth_vars.items()},
+            "body_type": self.body_type.get(),
+            "body_raw": self.body_raw.get("1.0", "end").rstrip("\n"),
+            "body_form": self.body_form.to_list(),
+            "pre_script": self.pre_script.get("1.0", "end").rstrip("\n"),
+            "test_script": self.test_script.get("1.0", "end").rstrip("\n"),
+        }
+
+    def _add_history(self, method, url, request=None):
+        """เพิ่มรายการ history — ต้องเรียกจาก main thread เท่านั้น
+        (worker ส่ง request snapshot มาให้ทาง parameter แทนการอ่าน widget)"""
+        entry = {"method": method, "url": url,
+                 "request": request or self._current_request(),
+                 "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+        self.history.insert(0, entry)
+        self.history = self.history[:50]
+        save_json(HISTORY_FILE, self.history)
+        self._refresh_sidebar()
+        logger.debug("เพิ่ม history: {} {} (รวม {} รายการ)", method, url, len(self.history))
+
+    def _migrate_collections(self, data):
+        if not isinstance(data, list):
+            return []
+        if data and all(isinstance(c, dict) and "requests" in c for c in data):
+            return data
+        if data:
+            logger.info("แปลงข้อมูล collection เก่า ({} request) เป็นรูปแบบใหม่", len(data))
+            return [{"name": "My Collection", "requests": data}]
+        return []
+
+    def _new_collection(self):
+        name = self._ask_string("Collection ใหม่", "ตั้งชื่อ Collection:")
+        if not name:
+            return
+        self.collections.append({"name": name, "requests": []})
+        save_json(COLLECTION_FILE, self.collections)
+        self._refresh_sidebar()
+        logger.info("สร้าง Collection ใหม่: '{}'", name)
+
+    def _save_to_collection(self):
+        win = ctk.CTkToplevel(self)
+        win.title("บันทึก Request")
+        win.transient(self)
+        win.geometry("400x230")
+        win.after(200, win.lift)
+
+        ctk.CTkLabel(win, text="ชื่อ Request:").pack(anchor="w", padx=14, pady=(14, 2))
+        name_entry = ctk.CTkEntry(win, width=360)
+        name_entry.insert(0, self.url_entry.get())
+        name_entry.pack(padx=14)
+        name_entry.focus()
+
+        ctk.CTkLabel(win, text="บันทึกลง Collection:").pack(anchor="w", padx=14, pady=(12, 2))
+        NEW_LABEL = "➕ สร้าง Collection ใหม่…"
+        col_names = [c["name"] for c in self.collections]
+        col_var = tk.StringVar(value=col_names[0] if col_names else NEW_LABEL)
+        ctk.CTkOptionMenu(win, variable=col_var, width=360, values=col_names + [NEW_LABEL]).pack(padx=14)
+
+        def ok():
+            req_name = name_entry.get().strip()
+            if not req_name:
+                return
+            target = col_var.get()
+            if target == NEW_LABEL or not col_names:
+                new_name = self._ask_string("Collection ใหม่", "ชื่อ Collection:", parent=win)
+                if not new_name:
+                    return
+                col = {"name": new_name, "requests": []}
+                self.collections.append(col)
+            else:
+                col = next(c for c in self.collections if c["name"] == target)
+            req = self._current_request()
+            req["name"] = req_name
+            col.setdefault("requests", []).append(req)
+            save_json(COLLECTION_FILE, self.collections)
+            self._refresh_sidebar()
+            logger.info("บันทึก request '{}' ลง Collection '{}'", req_name, col["name"])
+            win.destroy()
+
+        ctk.CTkButton(win, text="บันทึก", command=ok).pack(pady=16)
+        name_entry.bind("<Return>", lambda e: ok())
+
+    def _save_current_into_selected(self):
+        item = self._selected_item()
+        if not item or item[0] != "collection":
+            return
+        ci = item[1]
+        name = self._ask_string("บันทึก Request", "ชื่อ Request:")
+        if not name:
+            return
+        req = self._current_request()
+        req["name"] = name
+        self.collections[ci].setdefault("requests", []).append(req)
+        save_json(COLLECTION_FILE, self.collections)
+        self._refresh_sidebar()
+        logger.info("บันทึก request '{}' ลง Collection '{}'", name, self.collections[ci].get("name"))
+
+    def _rename_selected(self):
+        item = self._selected_item()
+        if not item:
+            return
+        kind = item[0]
+        if kind == "collection":
+            ci = item[1]
+            new = self._ask_string("เปลี่ยนชื่อ Collection", "ชื่อใหม่:")
+            if new:
+                old = self.collections[ci].get("name")
+                self.collections[ci]["name"] = new
+                save_json(COLLECTION_FILE, self.collections)
+                self._refresh_sidebar()
+                logger.info("เปลี่ยนชื่อ Collection '{}' → '{}'", old, new)
+        elif kind == "req":
+            ci, ri = item[1], item[2]
+            new = self._ask_string("เปลี่ยนชื่อ Request", "ชื่อใหม่:")
+            if new:
+                self.collections[ci]["requests"][ri]["name"] = new
+                save_json(COLLECTION_FILE, self.collections)
+                self._refresh_sidebar()
+                logger.info("เปลี่ยนชื่อ request เป็น '{}'", new)
+
+    def _refresh_sidebar(self):
+        self.tree.delete(*self.tree.get_children())
+        for ci, col in enumerate(self.collections):
+            reqs = col.get("requests", [])
+            col_node = self.tree.insert("", "end", text=f"📁 {col.get('name','Collection')} ({len(reqs)})",
+                                        open=True, values=("collection", ci))
+            for ri, req in enumerate(reqs):
+                label = f"{req.get('method','GET')}  {req.get('name', req.get('url',''))}"
+                self.tree.insert(col_node, "end", text=label, values=("req", ci, ri))
+        hist_root = self.tree.insert("", "end", text="🕘 History", open=True)
+        for i, h in enumerate(self.history):
+            label = f"{h.get('method','GET')}  {h.get('url','')[:40]}"
+            self.tree.insert(hist_root, "end", text=label, values=("hist", i))
+
+    def _selected_item(self):
+        sel = self.tree.selection()
+        if not sel:
+            return None
+        vals = self.tree.item(sel[0], "values")
+        if not vals:
+            return None
+        return tuple([vals[0]] + [int(x) for x in vals[1:]])
+
+    def _tree_context_menu(self, event):
+        row = self.tree.identify_row(event.y)
+        if row:
+            self.tree.selection_set(row)
+        item = self._selected_item()
+        if not item:
+            return
+        pal = THEMES[self.theme_name]
+        menu = tk.Menu(self, tearoff=0, bg=pal["tree_bg"], fg=pal["tree_fg"],
+                       activebackground=pal["tree_sel"], activeforeground="#ffffff", bd=0)
+        kind = item[0]
+        if kind == "req":
+            menu.add_command(label="โหลด", command=self._load_selected)
+            menu.add_command(label="ลบ Request", command=self._delete_selected)
+        elif kind == "collection":
+            menu.add_command(label="เพิ่ม request ปัจจุบันลงที่นี่", command=self._save_current_into_selected)
+            menu.add_command(label="เปลี่ยนชื่อ Collection", command=self._rename_selected)
+            menu.add_command(label="ลบ Collection", command=self._delete_selected)
+        elif kind == "hist":
+            menu.add_command(label="โหลด", command=self._load_selected)
+            menu.add_command(label="ลบ", command=self._delete_selected)
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _load_selected(self):
+        item = self._selected_item()
+        if not item:
+            return
+        kind = item[0]
+        if kind == "req":
+            ci, ri = item[1], item[2]
+            req = self.collections[ci]["requests"][ri]
+            self._apply_request(req)
+            logger.info("โหลด request '{}' จาก Collection '{}'",
+                        req.get("name", ""), self.collections[ci].get("name", ""))
+        elif kind == "hist":
+            self._apply_request(self.history[item[1]]["request"])
+            logger.info("โหลด request จาก history: {}", self.history[item[1]].get("url", ""))
+
+    def _apply_request(self, req):
+        self.method_var.set(req.get("method", "GET"))
+        self.url_entry.delete(0, "end")
+        self.url_entry.insert(0, req.get("url", ""))
+        self.params_table.set_pairs(req.get("params", []))
+        self.headers_table.set_pairs(req.get("headers", []))
+        self.auth_type.set(req.get("auth_type", "No Auth"))
+        self._render_auth_fields()
+        for k, v in req.get("auth", {}).items():
+            if k in self.auth_vars:
+                self.auth_vars[k].set(v)
+        self.body_type.set(req.get("body_type", "none"))
+        self._render_body()
+        self.body_raw.delete("1.0", "end")
+        self.body_raw.insert("1.0", req.get("body_raw", ""))
+        bk = self._body_kind()
+        self.body_raw.highlight(bk if bk != "auto" else "")
+        self.body_form.set_pairs(req.get("body_form", []))
+        self.pre_script.delete("1.0", "end")
+        self.pre_script.insert("1.0", req.get("pre_script", ""))
+        self.test_script.delete("1.0", "end")
+        self.test_script.insert("1.0", req.get("test_script", ""))
+
+    def _delete_selected(self):
+        item = self._selected_item()
+        if not item:
+            return
+        kind = item[0]
+        if kind == "collection":
+            ci = item[1]
+            name = self.collections[ci].get("name", "")
+            if messagebox.askyesno("ยืนยัน", f"ลบ Collection '{name}' ทั้งหมด?"):
+                logger.info("ลบ Collection '{}'", name)
+                del self.collections[ci]
+                save_json(COLLECTION_FILE, self.collections)
+        elif kind == "req":
+            ci, ri = item[1], item[2]
+            logger.info("ลบ request '{}' จาก Collection '{}'",
+                        self.collections[ci]["requests"][ri].get("name", ""),
+                        self.collections[ci].get("name", ""))
+            del self.collections[ci]["requests"][ri]
+            save_json(COLLECTION_FILE, self.collections)
+        elif kind == "hist":
+            logger.info("ลบรายการ history: {}", self.history[item[1]].get("url", ""))
+            del self.history[item[1]]
+            save_json(HISTORY_FILE, self.history)
+        self._refresh_sidebar()
+
+    def _clear_history(self):
+        if messagebox.askyesno("ยืนยัน", "ล้าง History ทั้งหมด?"):
+            self.history = []
+            save_json(HISTORY_FILE, self.history)
+            self._refresh_sidebar()
+            logger.info("ล้าง history ทั้งหมด")
+
+    def _save_response_body(self):
+        content = self.resp_body.get("1.0", "end").rstrip("\n")
+        if not content:
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".txt",
+                                            filetypes=[("All", "*.*"), ("JSON", "*.json")])
+        if path:
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                logger.info("บันทึก response body ไปที่ {} ({} ตัวอักษร)", path, len(content))
+                messagebox.showinfo("บันทึก", f"บันทึกแล้ว:\n{path}")
+            except OSError as e:
+                logger.exception("บันทึก response body ไม่สำเร็จ: {}", e)
+                messagebox.showerror("บันทึก", f"บันทึกไม่สำเร็จ: {e}")
+
+    def _export_collections(self):
+        path = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON", "*.json")],
+                                            initialfile="pyman_collections.json")
+        if path:
+            save_json(path, {"collections": self.collections, "environments": self.environments})
+            logger.info("export collections/environments ไปที่ {}", path)
+            messagebox.showinfo("สำเร็จ", f"บันทึกไปที่:\n{path}")
+
+    def _import_collections(self):
+        path = filedialog.askopenfilename(filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        data = load_json(path, {})
+        if not isinstance(data, dict):
+            logger.warning("ไฟล์ import ไม่ใช่รูปแบบที่ถูกต้อง (root ต้องเป็น object): {}", path)
+            messagebox.showerror("Import", "ไฟล์ไม่ใช่รูปแบบ export ของ PyMan")
+            return
+        if "collections" in data:
+            imported = self._migrate_collections(data["collections"])
+            self.collections.extend(imported)
+            save_json(COLLECTION_FILE, self.collections)
+            logger.info("import {} collection จากไฟล์", len(imported))
+        envs = data.get("environments")
+        if isinstance(envs, dict) and isinstance(envs.get("envs"), dict):
+            self.environments.setdefault("envs", {}).update(envs["envs"])
+            save_json(ENV_FILE, self.environments)
+            self._refresh_env_combo()
+            logger.info("import {} environment จากไฟล์", len(envs["envs"]))
+        self._refresh_sidebar()
+        logger.info("import จากไฟล์ {} เสร็จสิ้น", path)
+        messagebox.showinfo("สำเร็จ", "Import เรียบร้อย")
+
+    def _ask_string(self, title, prompt, width=44, parent=None):
+        win = ctk.CTkToplevel(parent or self)
+        win.title(title)
+        win.transient(parent or self)
+        win.geometry("420x170")
+        win.after(200, lambda: win.lift() if win.winfo_exists() else None)
+        win.after(250, lambda: win.grab_set() if win.winfo_exists() else None)
+        ctk.CTkLabel(win, text=prompt).pack(padx=14, pady=(16, 6))
+        e = ctk.CTkEntry(win, width=width * 8)
+        e.pack(padx=14)
+        e.focus()
+        result = {"value": None}
+
+        def ok():
+            result["value"] = e.get().strip()
+            win.destroy()
+        e.bind("<Return>", lambda ev: ok())
+        ctk.CTkButton(win, text="ตกลง", command=ok).pack(pady=14)
+        self.wait_window(win)
+        return result["value"]
+
+    def _on_close(self):
+        logger.info("ปิดโปรแกรม {}", Program_Name)
+        self.destroy()
+
+
+if __name__ == "__main__":
+    try:
+        app = PyManApp()
+        app.mainloop()
+    except Exception as e:
+        logger.exception("โปรแกรมหยุดทำงานผิดปกติ: {}", e)
+        raise
