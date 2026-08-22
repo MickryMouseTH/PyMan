@@ -8,9 +8,15 @@ UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/
 
 ## ฟีเจอร์
 
+- **หลายโปรโตคอล — ทุกตัวเป็นได้ทั้งตัวส่งและตัวรับ**: HTTP / WebSocket / gRPC / RabbitMQ / MQTT (เลือกที่แถบ URL)
 - **HTTP ทุก method** — GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS
-- **Request** — Query Params, Headers, Body (raw JSON / raw XML / raw Text / SOAP, form-data, x-www-form-urlencoded) พร้อมปุ่ม Beautify / Minify
+- **Request** — Query Params, Headers, Body (raw JSON / raw XML / raw Text / SOAP / GraphQL, form-data, x-www-form-urlencoded) พร้อมปุ่ม Beautify / Minify
 - **SOAP API** — เลือกเวอร์ชัน SOAP 1.1 / 1.2, ช่อง SOAPAction, ปุ่มแทรก Template envelope — ตั้ง `Content-Type` และ `SOAPAction` header ให้ถูกต้องตามมาตรฐานอัตโนมัติ
+- **GraphQL** — ช่อง Query + Variables (JSON) แยกกัน ส่งเป็น POST JSON ตามมาตรฐาน
+- **WebSocket** — Connect/Disconnect, ส่งข้อความ, ดูข้อความเข้า-ออกสดพร้อม timestamp
+- **gRPC** — โหลดรายชื่อ service/method อัตโนมัติผ่าน Server Reflection, ส่ง request เป็น JSON, รองรับ unary + server-streaming, TLS/plaintext, metadata จากแท็บ Headers
+- **RabbitMQ** — Publish (exchange + routing key) และ Consume จาก queue แบบสด (`amqp://user:pass@host:5672/vhost`)
+- **MQTT** — Publish และ Subscribe (wildcard `+`/`#` ได้), QoS 0/1/2 (`mqtt://host:1883`)
 - **Authorization** — No Auth, Bearer Token, Basic Auth, API Key (Header หรือ Query Params)
 - **Scripts แบบ Postman** — Pre-request Script และ Tests เขียนเป็น Python ผ่าน object `pm`
   ```python
@@ -44,9 +50,19 @@ UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/
 ### รันตรงๆ
 
 ```bash
-pip install requests loguru customtkinter pillow cryptography
+pip install requests loguru customtkinter pillow cryptography \
+    websocket-client grpcio grpcio-reflection pika paho-mqtt
 python3 pyman.py
 ```
+
+### รันชุดทดสอบ (ต้องมี Docker)
+
+```bash
+./tests/run_tests.sh
+```
+
+สคริปต์จะเปิด Mosquitto (MQTT) + RabbitMQ ด้วย Docker, เปิด gRPC test server
+แล้วทดสอบ "ส่ง+รับ" กับบริการจริงครบทุกโปรโตคอลอัตโนมัติ พร้อมเก็บกวาดให้เมื่อจบ
 
 ### Build เป็น .exe (Windows)
 

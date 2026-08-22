@@ -1,5 +1,26 @@
 # Version History — PyMan
 
+## v1.3.0 (2026-08-22)
+
+### รองรับหลายโปรโตคอล — ทุกตัวเป็นได้ทั้ง "ตัวส่ง" และ "ตัวรับ"
+
+เพิ่มตัวเลือกโปรโตคอลที่แถบ URL: **HTTP / WebSocket / gRPC / RabbitMQ / MQTT**
+
+- **GraphQL** (body type ใหม่ใน HTTP) — ช่อง Query + Variables (JSON) แยกกัน ส่งเป็น POST JSON ตามมาตรฐาน, auto-POST, รวมใน Copy as cURL
+- **WebSocket** — Connect/Disconnect, ปุ่ม "ส่งข้อความ" (จากแท็บ Body), แสดงข้อความเข้า-ออกสดใน live log พร้อม timestamp (↑ ส่ง / ↓ รับ), รองรับ custom headers ตอน handshake และ wss แบบไม่ตรวจใบรับรอง
+- **gRPC** — ใช้ **Server Reflection**: ปุ่ม "โหลด Services" ดึงรายชื่อ service/method อัตโนมัติ, ส่ง request เป็น JSON (แปลงเป็น protobuf ให้), รองรับ **unary** และ **server-streaming** (รับสตรีมลง live log), TLS/plaintext, metadata จากแท็บ Headers, แสดง response เป็น JSON + metadata
+- **RabbitMQ** — **Publish** (เลือก exchange + routing key) และ **Consume** (รับข้อความจาก queue สดๆ ลง live log), URL แบบ `amqp://user:pass@host:5672/vhost`
+- **MQTT** — **Publish** และ **Subscribe** (รองรับ wildcard `+`/`#`), เลือก QoS 0/1/2, URL แบบ `mqtt://host:1883` หรือ `mqtts://`
+- ค่าตั้งของทุกโปรโตคอลถูกบันทึกไปกับ request ใน Collection/History
+- ตัดการเชื่อมต่อค้างอัตโนมัติเมื่อสลับโปรโตคอลหรือปิดโปรแกรม
+- Dependencies ใหม่: `websocket-client`, `grpcio`, `grpcio-reflection`, `pika`, `paho-mqtt`
+
+### ระบบทดสอบบน Docker (`tests/`)
+
+- `tests/run_tests.sh` — เปิด Mosquitto + RabbitMQ ด้วย Docker, เปิด gRPC test server แล้วรัน integration test อัตโนมัติ พร้อมเก็บกวาดให้เมื่อจบ
+- `tests/integration_test.py` — ทดสอบ "ส่ง+รับ" กับบริการจริงครบทุกโปรโตคอล ผ่าน mainloop จริงของแอป
+- ผลทดสอบล่าสุด: **ผ่าน 7/7** (HTTP, GraphQL, gRPC reflection, gRPC unary, MQTT pub/sub, RabbitMQ pub/consume, WebSocket send/receive)
+
 ## v1.2.0 (2026-08-22)
 
 ### เพิ่มการรองรับ SOAP API

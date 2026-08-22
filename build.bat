@@ -21,7 +21,8 @@ if errorlevel 1 (
 echo.
 echo === ติดตั้ง/อัปเดต dependencies ===
 %PYTHON% -m pip install --upgrade pip
-%PYTHON% -m pip install --upgrade requests loguru customtkinter pillow cryptography pyinstaller
+%PYTHON% -m pip install --upgrade requests loguru customtkinter pillow cryptography ^
+    websocket-client grpcio grpcio-reflection pika paho-mqtt pyinstaller
 if errorlevel 1 (
     echo [ERROR] ติดตั้ง dependencies ไม่สำเร็จ
     pause
@@ -56,6 +57,11 @@ if exist AppLogo.ico set ICON_OPT=--icon AppLogo.ico
     --hidden-import loguru ^
     --hidden-import PIL ^
     --hidden-import cryptography ^
+    --hidden-import websocket ^
+    --hidden-import pika ^
+    --hidden-import paho.mqtt.client ^
+    --collect-all grpc ^
+    --collect-all grpc_reflection ^
     pyman.py
 
 if errorlevel 1 (

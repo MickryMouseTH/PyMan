@@ -37,7 +37,7 @@ import customtkinter as ctk
 from LogLibrary import Load_Config, Loguru_Logging
 
 Program_Name = "PyMan"
-Program_Version = "1.2.0"
+Program_Version = "1.3.0"
 
 default_config = {
     "log_Level": "DEBUG",
@@ -756,16 +756,27 @@ class PyManApp(ctk.CTk):
 
         urlbar = ctk.CTkFrame(right, fg_color="transparent")
         urlbar.pack(fill="x", pady=(8, 6), padx=6)
-        ctk.CTkOptionMenu(urlbar, variable=self.method_var, values=HTTP_METHODS, width=110).pack(side="left")
+        self._urlbar = urlbar
+        self._right_frame = right
+        self.protocol_var = tk.StringVar(value="HTTP")
+        ctk.CTkOptionMenu(urlbar, variable=self.protocol_var, width=110,
+                          values=["HTTP", "WebSocket", "gRPC", "RabbitMQ", "MQTT"],
+                          command=self._on_protocol_change).pack(side="left", padx=(0, 4))
+        self.method_menu = ctk.CTkOptionMenu(urlbar, variable=self.method_var, values=HTTP_METHODS, width=100)
+        self.method_menu.pack(side="left")
         self.url_entry = ctk.CTkEntry(urlbar, font=("TkDefaultFont", 13))
         self.url_entry.insert(0, "https://httpbin.org/get")
         self.url_entry.pack(side="left", fill="x", expand=True, padx=6)
         self.url_entry.bind("<Return>", lambda e: self.send_request())
         self.send_btn = ctk.CTkButton(urlbar, text="Send", width=80, command=self.send_request)
         self.send_btn.pack(side="left")
+        # ปุ่มฝั่ง "ตัวรับ" — เปลี่ยนหน้าที่ตามโปรโตคอล (WS: ส่งข้อความ / AMQP: Consume / MQTT: Subscribe)
+        self.aux_btn = ctk.CTkButton(urlbar, text="", width=110, command=self._on_aux_action)
         ctk.CTkButton(urlbar, text="บันทึก", width=64, command=self._save_to_collection).pack(side="left", padx=(6, 0))
         ctk.CTkButton(urlbar, text="Copy cURL", width=84, command=self._copy_as_curl).pack(side="left", padx=(6, 0))
         ctk.CTkButton(urlbar, text="Import cURL", width=90, command=self._import_curl).pack(side="left", padx=(6, 0))
+
+        self._build_protocol_bars(right)
 
         vpaned = tk.PanedWindow(right, orient="vertical", sashwidth=6, bd=0)
         vpaned.pack(fill="both", expand=True, padx=6, pady=(0, 6))
@@ -881,10 +892,10 @@ class PyManApp(ctk.CTk):
         top = ctk.CTkFrame(parent, fg_color="transparent")
         top.pack(fill="x", pady=4, padx=4)
         self.body_type = tk.StringVar(value="none")
-        for label in ["none", "raw (JSON)", "raw (XML)", "raw (Text)", "SOAP",
+        for label in ["none", "raw (JSON)", "raw (XML)", "raw (Text)", "SOAP", "GraphQL",
                       "form-data", "x-www-form-urlencoded"]:
             ctk.CTkRadioButton(top, text=label, value=label, variable=self.body_type,
-                               command=self._render_body, width=60).pack(side="left", padx=4)
+                               command=self._render_body, width=54).pack(side="left", padx=3)
         ctk.CTkButton(top, text="Beautify", width=80, command=self._beautify_body).pack(side="right", padx=2)
         ctk.CTkButton(top, text="Minify", width=70, command=self._minify_body).pack(side="right", padx=2)
 
@@ -906,6 +917,11 @@ class PyManApp(ctk.CTk):
         self.body_raw = CodeText(self.body_container, wrap="none", height=10, palette=THEMES[self.theme_name])
         self._code_widgets.append(self.body_raw)
         self.body_form = KeyValueTable(self.body_container)
+        # ส่วนของ GraphQL: ป้าย Query/Variables + ช่อง variables (JSON)
+        self.gql_query_label = ctk.CTkLabel(self.body_container, text="Query", anchor="w")
+        self.gql_vars_label = ctk.CTkLabel(self.body_container, text="Variables (JSON)", anchor="w")
+        self.gql_vars = CodeText(self.body_container, wrap="none", height=5, palette=THEMES[self.theme_name])
+        self._code_widgets.append(self.gql_vars)
         self._render_body()
 
     def _render_body(self):
@@ -921,6 +937,14 @@ class PyManApp(ctk.CTk):
             if self.method_var.get() != "POST":
                 self.method_var.set("POST")
                 logger.info("เลือก SOAP: เปลี่ยน method เป็น POST อัตโนมัติ")
+        elif t == "GraphQL":
+            self.gql_query_label.pack(fill="x")
+            self.body_raw.pack(fill="both", expand=True)
+            self.gql_vars_label.pack(fill="x", pady=(4, 0))
+            self.gql_vars.pack(fill="x")
+            if self.method_var.get() != "POST":
+                self.method_var.set("POST")
+                logger.info("เลือก GraphQL: เปลี่ยน method เป็น POST อัตโนมัติ")
         elif t.startswith("raw"):
             self.body_raw.pack(fill="both", expand=True)
         elif t in ("form-data", "x-www-form-urlencoded"):
@@ -995,6 +1019,129 @@ class PyManApp(ctk.CTk):
                                 '# ตัวอย่าง:\n'
                                 'pm.test("status 200", pm.response.code == 200)\n'
                                 '# pm.test("มี field id", "id" in pm.response.json())\n')
+
+    # ---------------- โปรโตคอล (WebSocket / gRPC / RabbitMQ / MQTT) ----------------
+    def _build_protocol_bars(self, parent):
+        """แถบตั้งค่าเฉพาะโปรโตคอล — แสดงใต้แถบ URL เมื่อเลือกโปรโตคอลนั้น"""
+        # --- gRPC ---
+        self.grpc_bar = ctk.CTkFrame(parent, fg_color="transparent")
+        ctk.CTkLabel(self.grpc_bar, text="Service:").pack(side="left", padx=(4, 2))
+        self.grpc_service = ctk.CTkComboBox(self.grpc_bar, width=280, values=[""],
+                                            command=self._on_grpc_service_change)
+        self.grpc_service.set("")
+        self.grpc_service.pack(side="left", padx=2)
+        ctk.CTkLabel(self.grpc_bar, text="Method:").pack(side="left", padx=(8, 2))
+        self.grpc_method = ctk.CTkComboBox(self.grpc_bar, width=200, values=[""])
+        self.grpc_method.set("")
+        self.grpc_method.pack(side="left", padx=2)
+        self.grpc_tls = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(self.grpc_bar, text="TLS", variable=self.grpc_tls, width=50).pack(side="left", padx=8)
+        ctk.CTkButton(self.grpc_bar, text="โหลด Services", width=110,
+                      command=self._grpc_load_services).pack(side="left", padx=4)
+        self._grpc_services = {}
+
+        # --- RabbitMQ ---
+        self.amqp_bar = ctk.CTkFrame(parent, fg_color="transparent")
+        ctk.CTkLabel(self.amqp_bar, text="Exchange:").pack(side="left", padx=(4, 2))
+        self.amqp_exchange = tk.StringVar()
+        ctk.CTkEntry(self.amqp_bar, textvariable=self.amqp_exchange, width=160,
+                     placeholder_text="(ว่าง = default)").pack(side="left", padx=2)
+        ctk.CTkLabel(self.amqp_bar, text="Routing Key / Queue:").pack(side="left", padx=(8, 2))
+        self.amqp_routing = tk.StringVar()
+        ctk.CTkEntry(self.amqp_bar, textvariable=self.amqp_routing, width=200,
+                     placeholder_text="ชื่อ queue หรือ routing key").pack(side="left", padx=2)
+        ctk.CTkLabel(self.amqp_bar, text="(URL: amqp://user:pass@host:5672/vhost)",
+                     text_color="gray").pack(side="left", padx=8)
+
+        # --- MQTT ---
+        self.mqtt_bar = ctk.CTkFrame(parent, fg_color="transparent")
+        ctk.CTkLabel(self.mqtt_bar, text="Topic:").pack(side="left", padx=(4, 2))
+        self.mqtt_topic = tk.StringVar()
+        ctk.CTkEntry(self.mqtt_bar, textvariable=self.mqtt_topic, width=260,
+                     placeholder_text="เช่น sensors/temp").pack(side="left", padx=2)
+        ctk.CTkLabel(self.mqtt_bar, text="QoS:").pack(side="left", padx=(8, 2))
+        self.mqtt_qos = tk.StringVar(value="0")
+        ctk.CTkOptionMenu(self.mqtt_bar, variable=self.mqtt_qos, values=["0", "1", "2"],
+                          width=60).pack(side="left", padx=2)
+        ctk.CTkLabel(self.mqtt_bar, text="(URL: mqtt://user:pass@host:1883)",
+                     text_color="gray").pack(side="left", padx=8)
+
+        # ตัวเชื่อมต่อที่ค้างอยู่ของแต่ละโปรโตคอล
+        self._ws_app = None
+        self._amqp_consumer = None      # (connection, channel) ระหว่าง consume
+        self._mqtt_client = None        # client ระหว่าง subscribe
+
+    def _on_protocol_change(self, choice=None):
+        proto = self.protocol_var.get()
+        logger.info("สลับโปรโตคอลเป็น: {}", proto)
+        self._disconnect_all(silent=True)
+        for bar in (self.grpc_bar, self.amqp_bar, self.mqtt_bar):
+            bar.pack_forget()
+        self.aux_btn.pack_forget()
+
+        if proto == "HTTP":
+            self.method_menu.configure(state="normal")
+            self.send_btn.configure(text="Send")
+        elif proto == "WebSocket":
+            self.method_menu.configure(state="disabled")
+            self.send_btn.configure(text="Connect")
+            self.aux_btn.configure(text="ส่งข้อความ")
+            self.aux_btn.pack(side="left", padx=(6, 0), after=self.send_btn)
+        elif proto == "gRPC":
+            self.method_menu.configure(state="disabled")
+            self.send_btn.configure(text="Invoke")
+            self.grpc_bar.pack(fill="x", padx=6, pady=(0, 4), after=self._urlbar)
+        elif proto == "RabbitMQ":
+            self.method_menu.configure(state="disabled")
+            self.send_btn.configure(text="Publish")
+            self.aux_btn.configure(text="เริ่มรับ (Consume)")
+            self.aux_btn.pack(side="left", padx=(6, 0), after=self.send_btn)
+            self.amqp_bar.pack(fill="x", padx=6, pady=(0, 4), after=self._urlbar)
+        elif proto == "MQTT":
+            self.method_menu.configure(state="disabled")
+            self.send_btn.configure(text="Publish")
+            self.aux_btn.configure(text="Subscribe")
+            self.aux_btn.pack(side="left", padx=(6, 0), after=self.send_btn)
+            self.mqtt_bar.pack(fill="x", padx=6, pady=(0, 4), after=self._urlbar)
+
+    def _on_aux_action(self):
+        """ปุ่มฝั่ง 'ตัวรับ/ส่งเพิ่มเติม' ตามโปรโตคอล"""
+        proto = self.protocol_var.get()
+        if proto == "WebSocket":
+            self._ws_send_message()
+        elif proto == "RabbitMQ":
+            self._amqp_toggle_consume()
+        elif proto == "MQTT":
+            self._mqtt_toggle_subscribe()
+
+    def _disconnect_all(self, silent=False):
+        """ตัดการเชื่อมต่อค้างของทุกโปรโตคอล (เรียกตอนสลับโปรโตคอล/ปิดโปรแกรม)"""
+        if self._ws_app is not None:
+            try:
+                self._ws_app.close()
+            except Exception:
+                pass
+            self._ws_app = None
+            if not silent:
+                logger.info("WebSocket: ตัดการเชื่อมต่อ")
+        if self._amqp_consumer is not None:
+            self._amqp_stop_consume(silent=True)
+        if self._mqtt_client is not None:
+            self._mqtt_stop_subscribe(silent=True)
+
+    # ---- live log (ใช้ร่วมกัน WS / AMQP / MQTT / gRPC streaming) ----
+    def _live_clear(self):
+        self._last_resp_text = ""
+        self.resp_body.delete("1.0", "end")
+        self.resp_fmt_label.configure(text="[LIVE]")
+
+    def _live_log(self, direction, text):
+        """เพิ่มบรรทัดใน log สด — ↓ รับเข้า, ↑ ส่งออก, • ระบบ"""
+        mark = {"in": "↓", "out": "↑", "system": "•"}.get(direction, "•")
+        line = f"{mark} {time.strftime('%H:%M:%S')}  {text}\n"
+        self.resp_body.insert("end", line)
+        self.resp_body.text.see("end")
+        self._last_resp_text += line
 
     # ---------------- ธีม ----------------
     def _on_theme_change(self, choice=None):
@@ -1198,9 +1345,22 @@ class PyManApp(ctk.CTk):
 
     # ---------------- ส่ง request ----------------
     def send_request(self):
-        """เริ่มส่ง request: อ่านค่าจาก widget ทั้งหมดใน main thread (snapshot)
+        """ปุ่มหลัก — dispatch ตามโปรโตคอลที่เลือก"""
+        proto = self.protocol_var.get()
+        logger.debug("ผู้ใช้สั่ง action หลักของโปรโตคอล {}", proto)
+        if proto == "WebSocket":
+            return self._ws_toggle()
+        if proto == "gRPC":
+            return self._grpc_invoke()
+        if proto == "RabbitMQ":
+            return self._amqp_publish()
+        if proto == "MQTT":
+            return self._mqtt_publish()
+        self._send_http()
+
+    def _send_http(self):
+        """ส่ง HTTP request: อ่านค่าจาก widget ทั้งหมดใน main thread (snapshot)
         แล้วส่งให้ worker thread — Tkinter ไม่ thread-safe จึงห้ามอ่าน widget จาก thread อื่น"""
-        logger.debug("ผู้ใช้สั่งส่ง request")
         try:
             snap = self._collect_request_snapshot()
         except Exception as e:
@@ -1232,6 +1392,7 @@ class PyManApp(ctk.CTk):
             "body_form": self.body_form.get_pairs(),
             "soap_version": self.soap_version.get(),
             "soap_action": self.soap_action.get().strip(),
+            "gql_vars": self.gql_vars.get("1.0", "end").strip(),
             "pre_code": self.pre_script.get("1.0", "end").strip(),
             "test_code": self.test_script.get("1.0", "end").strip(),
             "timeout": timeout,
@@ -1321,6 +1482,20 @@ class PyManApp(ctk.CTk):
                         headers[hk] = hv
                 logger.debug("[{}] SOAP {} action='{}'", req_id,
                              snap.get("soap_version"), action or "-")
+            elif bt == "GraphQL":
+                query = self._resolve_vars(snap["body_raw"])
+                payload = {"query": query}
+                vars_text = self._resolve_vars(snap.get("gql_vars", ""))
+                if vars_text:
+                    try:
+                        payload["variables"] = json.loads(vars_text)
+                    except json.JSONDecodeError as ve:
+                        raise ValueError(f"GraphQL variables ไม่ใช่ JSON ที่ถูกต้อง: {ve}")
+                jsonb = payload
+                if not self._has_header(headers, "Content-Type"):
+                    headers["Content-Type"] = "application/json"
+                logger.debug("[{}] GraphQL query {} ตัวอักษร, variables={}",
+                             req_id, len(query), "มี" if vars_text else "ไม่มี")
             elif bt == "raw (Text)":
                 data = self._resolve_vars(snap["body_raw"]).encode("utf-8")
             elif bt == "x-www-form-urlencoded":
@@ -1396,6 +1571,579 @@ class PyManApp(ctk.CTk):
                     params.append((k, v))
         if t != "No Auth":
             logger.debug("ใช้ auth ประเภท: {}", t)
+
+    # ---------------- WebSocket (ส่ง + รับสด) ----------------
+    def _ws_toggle(self):
+        if self._ws_app is not None:
+            self._ws_disconnect()
+        else:
+            self._ws_connect()
+
+    def _ws_connect(self):
+        try:
+            import websocket
+        except ImportError:
+            logger.error("ไม่มีไลบรารี websocket-client")
+            messagebox.showerror("WebSocket", "ต้องติดตั้งก่อน: pip install websocket-client")
+            return
+        url = self._resolve_vars(self.url_entry.get().strip())
+        if not url.startswith(("ws://", "wss://")):
+            messagebox.showerror("WebSocket", "URL ต้องขึ้นต้นด้วย ws:// หรือ wss://")
+            logger.warning("WebSocket: URL ไม่ถูกต้อง {}", url)
+            return
+        headers = [f"{self._resolve_vars(k)}: {self._resolve_vars(v)}"
+                   for k, v in self.headers_table.get_pairs()]
+        logger.info("WebSocket: เชื่อมต่อ {} (headers {} ตัว)", url, len(headers))
+        self._live_clear()
+        self._live_log("system", f"กำลังเชื่อมต่อ {url} …")
+        self.status_label.configure(text="WS: กำลังเชื่อมต่อ…", text_color="orange")
+
+        app = websocket.WebSocketApp(
+            url, header=headers or None,
+            on_open=lambda ws: self.after(0, self._ws_on_open),
+            on_message=lambda ws, m: self.after(0, lambda: self._ws_on_message(m)),
+            on_error=lambda ws, e: self.after(0, lambda: self._ws_on_error(e)),
+            on_close=lambda ws, c, m: self.after(0, lambda: self._ws_on_close(c, m)),
+        )
+        self._ws_app = app
+        kwargs = {}
+        if url.startswith("wss://") and not self.verify_ssl.get():
+            import ssl
+            kwargs["sslopt"] = {"cert_reqs": ssl.CERT_NONE}
+            logger.warning("WebSocket: ปิดการตรวจสอบใบรับรอง SSL")
+        threading.Thread(target=lambda: app.run_forever(**kwargs), daemon=True).start()
+        self.send_btn.configure(text="Disconnect")
+
+    def _ws_on_open(self):
+        logger.info("WebSocket: เชื่อมต่อสำเร็จ")
+        self._live_log("system", "เชื่อมต่อสำเร็จ — ส่งข้อความจากแท็บ Body ด้วยปุ่ม 'ส่งข้อความ'")
+        self.status_label.configure(text="WS: CONNECTED", text_color="#3fb950")
+
+    def _ws_on_message(self, message):
+        logger.debug("WebSocket: ได้รับข้อความ ({} ตัวอักษร)", len(str(message)))
+        self._live_log("in", str(message))
+
+    def _ws_on_error(self, error):
+        logger.error("WebSocket ผิดพลาด: {}", error)
+        self._live_log("system", f"ผิดพลาด: {error}")
+        self.status_label.configure(text="WS: ERROR", text_color="#f85149")
+
+    def _ws_on_close(self, code, msg):
+        logger.info("WebSocket: ปิดการเชื่อมต่อ (code={} msg={})", code, msg)
+        self._live_log("system", f"ปิดการเชื่อมต่อ (code={code})")
+        self.status_label.configure(text="WS: DISCONNECTED", text_color="gray")
+        self._ws_app = None
+        self.send_btn.configure(text="Connect")
+
+    def _ws_disconnect(self):
+        logger.info("WebSocket: ผู้ใช้สั่งตัดการเชื่อมต่อ")
+        try:
+            self._ws_app.close()
+        except Exception as e:
+            logger.debug("WebSocket close error (ข้ามได้): {}", e)
+
+    def _ws_send_message(self):
+        if self._ws_app is None:
+            messagebox.showinfo("WebSocket", "ยังไม่ได้เชื่อมต่อ — กด Connect ก่อน")
+            return
+        text = self._resolve_vars(self.body_raw.get("1.0", "end").rstrip("\n"))
+        if not text:
+            messagebox.showinfo("WebSocket", "พิมพ์ข้อความที่จะส่งในแท็บ Body (raw) ก่อน")
+            return
+        try:
+            self._ws_app.send(text)
+            logger.info("WebSocket: ส่งข้อความ ({} ตัวอักษร)", len(text))
+            self._live_log("out", text)
+        except Exception as e:
+            logger.exception("WebSocket: ส่งข้อความไม่สำเร็จ: {}", e)
+            self._live_log("system", f"ส่งไม่สำเร็จ: {e}")
+
+    # ---------------- gRPC (unary + server-streaming ผ่าน server reflection) ----------------
+    def _grpc_import(self):
+        try:
+            import grpc
+            from grpc_reflection.v1alpha import reflection_pb2, reflection_pb2_grpc
+            from google.protobuf import descriptor_pool, message_factory, json_format, descriptor_pb2
+            return {"grpc": grpc, "reflection_pb2": reflection_pb2,
+                    "reflection_pb2_grpc": reflection_pb2_grpc,
+                    "descriptor_pool": descriptor_pool, "message_factory": message_factory,
+                    "json_format": json_format, "descriptor_pb2": descriptor_pb2}
+        except ImportError as e:
+            logger.error("ไม่มีไลบรารี gRPC: {}", e)
+            messagebox.showerror("gRPC", "ต้องติดตั้งก่อน: pip install grpcio grpcio-reflection")
+            return None
+
+    def _grpc_target(self):
+        url = self._resolve_vars(self.url_entry.get().strip())
+        for prefix in ("grpc://", "http://", "https://"):
+            if url.startswith(prefix):
+                url = url[len(prefix):]
+        return url.rstrip("/")
+
+    def _grpc_channel(self, mods, target, use_tls):
+        grpc = mods["grpc"]
+        if use_tls:
+            return grpc.secure_channel(target, grpc.ssl_channel_credentials())
+        return grpc.insecure_channel(target)
+
+    @staticmethod
+    def _grpc_reflect(mods, stub, request):
+        return list(stub.ServerReflectionInfo(iter([request]), timeout=10))[0]
+
+    @staticmethod
+    def _grpc_build_pool(mods, fdp_bytes_list):
+        """สร้าง descriptor pool โดยเรียงลำดับ dependency ให้ถูกต้อง"""
+        descriptor_pb2 = mods["descriptor_pb2"]
+        fdps = {}
+        for b in fdp_bytes_list:
+            fdp = descriptor_pb2.FileDescriptorProto()
+            fdp.ParseFromString(b)
+            fdps[fdp.name] = fdp
+        pool = mods["descriptor_pool"].DescriptorPool()
+        added = set()
+
+        def add(name):
+            if name in added or name not in fdps:
+                return
+            for dep in fdps[name].dependency:
+                add(dep)
+            try:
+                pool.Add(fdps[name])
+            except Exception as e:
+                logger.debug("gRPC: เพิ่ม descriptor '{}' ไม่ได้ (อาจซ้ำ): {}", name, e)
+            added.add(name)
+
+        for name in fdps:
+            add(name)
+        return pool
+
+    @staticmethod
+    def _grpc_message_class(mods, pool, desc):
+        mf = mods["message_factory"]
+        try:
+            return mf.GetMessageClass(desc)
+        except AttributeError:  # protobuf เวอร์ชันเก่า
+            return mf.MessageFactory(pool).GetPrototype(desc)
+
+    def _grpc_load_services(self):
+        """ปุ่ม 'โหลด Services' — ดึงรายชื่อ service/method ผ่าน server reflection"""
+        mods = self._grpc_import()
+        if not mods:
+            return
+        target = self._grpc_target()
+        use_tls = self.grpc_tls.get()
+        if not target:
+            messagebox.showinfo("gRPC", "ใส่ที่อยู่ server ก่อน เช่น localhost:50051")
+            return
+        logger.info("gRPC: โหลดรายชื่อ services จาก {} (TLS={})", target, use_tls)
+        self.status_label.configure(text="gRPC: กำลังโหลด services…", text_color="orange")
+
+        def worker():
+            try:
+                channel = self._grpc_channel(mods, target, use_tls)
+                stub = mods["reflection_pb2_grpc"].ServerReflectionStub(channel)
+                resp = self._grpc_reflect(mods, stub,
+                                          mods["reflection_pb2"].ServerReflectionRequest(list_services="*"))
+                names = [s.name for s in resp.list_services_response.service
+                         if not s.name.startswith("grpc.reflection")]
+                logger.debug("gRPC: เจอ {} services: {}", len(names), names)
+                fdp_bytes = []
+                for svc in names:
+                    r = self._grpc_reflect(mods, stub,
+                                           mods["reflection_pb2"].ServerReflectionRequest(file_containing_symbol=svc))
+                    fdp_bytes.extend(r.file_descriptor_response.file_descriptor_proto)
+                pool = self._grpc_build_pool(mods, fdp_bytes)
+                services = {}
+                for svc in names:
+                    try:
+                        sd = pool.FindServiceByName(svc)
+                        services[svc] = [m.name for m in sd.methods]
+                    except KeyError:
+                        services[svc] = []
+                channel.close()
+                self.after(0, lambda: self._grpc_populate(services))
+            except Exception as e:
+                logger.exception("gRPC: โหลด services ไม่สำเร็จ: {}", e)
+                self.after(0, lambda: (self.status_label.configure(text="gRPC: โหลดไม่สำเร็จ", text_color="#f85149"),
+                                       messagebox.showerror("gRPC", f"โหลด services ไม่สำเร็จ:\n{e}")))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _grpc_populate(self, services):
+        self._grpc_services = services
+        names = list(services.keys())
+        self.grpc_service.configure(values=names or [""])
+        if names:
+            self.grpc_service.set(names[0])
+            self._on_grpc_service_change(names[0])
+        self.status_label.configure(text=f"gRPC: เจอ {len(names)} services", text_color="#3fb950")
+        logger.info("gRPC: โหลด services สำเร็จ ({} รายการ)", len(names))
+
+    def _on_grpc_service_change(self, choice=None):
+        methods = self._grpc_services.get(self.grpc_service.get(), [])
+        self.grpc_method.configure(values=methods or [""])
+        self.grpc_method.set(methods[0] if methods else "")
+        logger.debug("gRPC: เลือก service '{}' ({} methods)", self.grpc_service.get(), len(methods))
+
+    def _grpc_invoke(self):
+        mods = self._grpc_import()
+        if not mods:
+            return
+        target = self._grpc_target()
+        service = self.grpc_service.get().strip()
+        method = self.grpc_method.get().strip()
+        if not (target and service and method):
+            messagebox.showinfo("gRPC", "ใส่ server, service และ method ให้ครบ (กด 'โหลด Services' เพื่อดึงรายชื่อ)")
+            return
+        snap = {
+            "target": target, "service": service, "method": method,
+            "tls": self.grpc_tls.get(),
+            "body": self._resolve_vars(self.body_raw.get("1.0", "end").strip()) or "{}",
+            "metadata": [(self._resolve_vars(k).lower(), self._resolve_vars(v))
+                         for k, v in self.headers_table.get_pairs()],
+            "timeout": float(self.timeout_var.get() or 60),
+        }
+        logger.info("gRPC: เรียก {}/{} ที่ {} (TLS={})", service, method, target, snap["tls"])
+        self.send_btn.configure(state="disabled", text="กำลังส่ง…")
+        self.status_label.configure(text="gRPC: กำลังส่ง…", text_color="orange")
+        threading.Thread(target=self._do_grpc_send, args=(mods, snap), daemon=True).start()
+
+    def _do_grpc_send(self, mods, snap):
+        grpc = mods["grpc"]
+        try:
+            channel = self._grpc_channel(mods, snap["target"], snap["tls"])
+            stub = mods["reflection_pb2_grpc"].ServerReflectionStub(channel)
+            r = self._grpc_reflect(mods, stub,
+                                   mods["reflection_pb2"].ServerReflectionRequest(
+                                       file_containing_symbol=snap["service"]))
+            pool = self._grpc_build_pool(mods, r.file_descriptor_response.file_descriptor_proto)
+            sd = pool.FindServiceByName(snap["service"])
+            md = sd.methods_by_name.get(snap["method"])
+            if md is None:
+                raise ValueError(f"ไม่พบ method '{snap['method']}' ใน service '{snap['service']}'")
+            if md.client_streaming:
+                raise ValueError("ยังไม่รองรับ client-streaming (รองรับ unary และ server-streaming)")
+
+            req_cls = self._grpc_message_class(mods, pool, md.input_type)
+            resp_cls = self._grpc_message_class(mods, pool, md.output_type)
+            request = mods["json_format"].Parse(snap["body"], req_cls())
+            path = f"/{snap['service']}/{snap['method']}"
+            logger.debug("gRPC: {} (server_streaming={})", path, md.server_streaming)
+
+            start = time.time()
+            if md.server_streaming:
+                # ตัวรับแบบสตรีม: อ่านข้อความจาก server เรื่อยๆ จนจบ
+                call = channel.unary_stream(path,
+                                            request_serializer=req_cls.SerializeToString,
+                                            response_deserializer=resp_cls.FromString)
+                self.after(0, self._live_clear)
+                self.after(0, lambda: self._live_log("system", f"เริ่มรับสตรีมจาก {path}"))
+                count = 0
+                for msg in call(request, timeout=snap["timeout"], metadata=snap["metadata"] or None):
+                    count += 1
+                    out = json.dumps(mods["json_format"].MessageToDict(
+                        msg, preserving_proto_field_name=True), ensure_ascii=False)
+                    logger.debug("gRPC stream #{}: {} ตัวอักษร", count, len(out))
+                    self.after(0, lambda o=out: self._live_log("in", o))
+                elapsed = (time.time() - start) * 1000
+                logger.info("gRPC: สตรีมจบ ได้ {} ข้อความ ใน {:.0f} ms", count, elapsed)
+                self.after(0, lambda: (
+                    self._live_log("system", f"สตรีมจบ — {count} ข้อความ ({elapsed:.0f} ms)"),
+                    self.status_label.configure(text=f"gRPC: OK ({count} msgs)", text_color="#3fb950"),
+                    self.time_label.configure(text=f"⏱ {elapsed:.0f} ms")))
+            else:
+                call = channel.unary_unary(path,
+                                           request_serializer=req_cls.SerializeToString,
+                                           response_deserializer=resp_cls.FromString)
+                resp_msg, rpc = call.with_call(request, timeout=snap["timeout"],
+                                               metadata=snap["metadata"] or None)
+                elapsed = (time.time() - start) * 1000
+                out = json.dumps(mods["json_format"].MessageToDict(
+                    resp_msg, preserving_proto_field_name=True), ensure_ascii=False, indent=2)
+                meta_txt = "\n".join(f"{k}: {v}" for k, v in
+                                     list(rpc.initial_metadata()) + list(rpc.trailing_metadata()))
+                logger.info("gRPC: สำเร็จใน {:.0f} ms ({} ตัวอักษร)", elapsed, len(out))
+                self.after(0, lambda: self._show_grpc_response(out, meta_txt, elapsed))
+            channel.close()
+        except grpc.RpcError as e:
+            logger.error("gRPC ล้มเหลว: {} — {}", e.code(), e.details())
+            self.after(0, lambda: self._show_error(f"gRPC {e.code()}\n{e.details()}"))
+        except Exception as e:
+            logger.exception("gRPC ผิดพลาด: {}", e)
+            self.after(0, lambda: self._show_error(f"{type(e).__name__}: {e}"))
+        finally:
+            self.after(0, lambda: self.send_btn.configure(state="normal", text="Invoke"))
+
+    def _show_grpc_response(self, json_text, meta_txt, elapsed):
+        self.status_label.configure(text="gRPC: OK", text_color="#3fb950")
+        self.time_label.configure(text=f"⏱ {elapsed:.0f} ms")
+        self.size_label.configure(text=f"📦 {self._fmt_size(len(json_text.encode()))}")
+        self._last_resp_text = json_text
+        self._last_resp_ctype = "application/json"
+        self._render_resp_body()
+        self.resp_headers.delete("1.0", "end")
+        self.resp_headers.insert("1.0", meta_txt or "(ไม่มี metadata)")
+
+    # ---------------- RabbitMQ (Publish + Consume) ----------------
+    def _amqp_import(self):
+        try:
+            import pika
+            return pika
+        except ImportError:
+            logger.error("ไม่มีไลบรารี pika")
+            messagebox.showerror("RabbitMQ", "ต้องติดตั้งก่อน: pip install pika")
+            return None
+
+    def _amqp_url(self):
+        url = self._resolve_vars(self.url_entry.get().strip())
+        if not url.startswith(("amqp://", "amqps://")):
+            messagebox.showerror("RabbitMQ", "URL ต้องขึ้นต้นด้วย amqp:// หรือ amqps://\n"
+                                             "เช่น amqp://guest:guest@localhost:5672/%2F")
+            logger.warning("RabbitMQ: URL ไม่ถูกต้อง {}", url)
+            return None
+        return url
+
+    def _amqp_publish(self):
+        pika = self._amqp_import()
+        if not pika:
+            return
+        url = self._amqp_url()
+        if not url:
+            return
+        exchange = self._resolve_vars(self.amqp_exchange.get().strip())
+        routing = self._resolve_vars(self.amqp_routing.get().strip())
+        body = self._resolve_vars(self.body_raw.get("1.0", "end").rstrip("\n"))
+        if not routing:
+            messagebox.showinfo("RabbitMQ", "ใส่ Routing Key / Queue ก่อน")
+            return
+        logger.info("RabbitMQ: publish ไป exchange='{}' routing='{}' ({} ตัวอักษร)",
+                    exchange or "(default)", routing, len(body))
+        self.send_btn.configure(state="disabled", text="กำลังส่ง…")
+        self.status_label.configure(text="RabbitMQ: กำลังส่ง…", text_color="orange")
+
+        def worker():
+            try:
+                conn = pika.BlockingConnection(pika.URLParameters(url))
+                ch = conn.channel()
+                ch.basic_publish(exchange=exchange, routing_key=routing,
+                                 body=body.encode("utf-8"))
+                conn.close()
+                logger.info("RabbitMQ: publish สำเร็จ")
+                self.after(0, lambda: (
+                    self.status_label.configure(text="RabbitMQ: Published ✓", text_color="#3fb950"),
+                    self._live_log("out", f"[{exchange or 'default'}/{routing}] {body}")))
+            except Exception as e:
+                logger.exception("RabbitMQ: publish ไม่สำเร็จ: {}", e)
+                self.after(0, lambda: self._show_error(f"RabbitMQ: {e}"))
+            finally:
+                self.after(0, lambda: self.send_btn.configure(state="normal", text="Publish"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _amqp_toggle_consume(self):
+        if self._amqp_consumer is not None:
+            self._amqp_stop_consume()
+        else:
+            self._amqp_start_consume()
+
+    def _amqp_start_consume(self):
+        pika = self._amqp_import()
+        if not pika:
+            return
+        url = self._amqp_url()
+        if not url:
+            return
+        queue = self._resolve_vars(self.amqp_routing.get().strip())
+        if not queue:
+            messagebox.showinfo("RabbitMQ", "ใส่ชื่อ Queue ในช่อง Routing Key / Queue ก่อน")
+            return
+        logger.info("RabbitMQ: เริ่ม consume จาก queue '{}'", queue)
+        self._live_clear()
+        self._live_log("system", f"กำลังเชื่อมต่อและรอรับข้อความจาก queue '{queue}' …")
+
+        def worker():
+            try:
+                conn = pika.BlockingConnection(pika.URLParameters(url))
+                ch = conn.channel()
+                self._amqp_consumer = (conn, ch)
+
+                def on_msg(chx, mth, props, body):
+                    text = body.decode("utf-8", errors="replace")
+                    logger.debug("RabbitMQ: ได้รับข้อความ ({} bytes)", len(body))
+                    self.after(0, lambda: self._live_log("in", f"[{mth.routing_key}] {text}"))
+
+                ch.basic_consume(queue=queue, on_message_callback=on_msg, auto_ack=True)
+                self.after(0, lambda: (
+                    self.aux_btn.configure(text="หยุดรับ"),
+                    self.status_label.configure(text=f"RabbitMQ: CONSUMING '{queue}'",
+                                                text_color="#3fb950"),
+                    self._live_log("system", "เชื่อมต่อสำเร็จ — กำลังรอรับข้อความ")))
+                ch.start_consuming()
+            except Exception as e:
+                if self._amqp_consumer is not None:  # ไม่ใช่การหยุดโดยผู้ใช้
+                    logger.exception("RabbitMQ: consume ผิดพลาด: {}", e)
+                    self.after(0, lambda: self._live_log("system", f"ผิดพลาด: {e}"))
+            finally:
+                self._amqp_consumer = None
+                self.after(0, lambda: (
+                    self.aux_btn.configure(text="เริ่มรับ (Consume)"),
+                    self.status_label.configure(text="RabbitMQ: หยุดรับแล้ว", text_color="gray")))
+                logger.info("RabbitMQ: หยุด consume")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _amqp_stop_consume(self, silent=False):
+        consumer = self._amqp_consumer
+        if consumer is None:
+            return
+        conn, ch = consumer
+        self._amqp_consumer = None  # ตั้งก่อนเพื่อบอก worker ว่าเป็นการหยุดโดยตั้งใจ
+        try:
+            conn.add_callback_threadsafe(ch.stop_consuming)
+        except Exception as e:
+            logger.debug("RabbitMQ stop error (ข้ามได้): {}", e)
+        if not silent:
+            logger.info("RabbitMQ: ผู้ใช้สั่งหยุดรับ")
+
+    # ---------------- MQTT (Publish + Subscribe) ----------------
+    def _mqtt_import(self):
+        try:
+            import paho.mqtt.client as mqtt
+            return mqtt
+        except ImportError:
+            logger.error("ไม่มีไลบรารี paho-mqtt")
+            messagebox.showerror("MQTT", "ต้องติดตั้งก่อน: pip install paho-mqtt")
+            return None
+
+    def _mqtt_params(self):
+        """แยก host/port/user/pass จาก URL mqtt://user:pass@host:1883"""
+        from urllib.parse import urlparse
+        url = self._resolve_vars(self.url_entry.get().strip())
+        if not url.startswith(("mqtt://", "mqtts://")):
+            messagebox.showerror("MQTT", "URL ต้องขึ้นต้นด้วย mqtt:// หรือ mqtts://\n"
+                                         "เช่น mqtt://localhost:1883")
+            logger.warning("MQTT: URL ไม่ถูกต้อง {}", url)
+            return None
+        u = urlparse(url)
+        return {"host": u.hostname, "port": u.port or (8883 if u.scheme == "mqtts" else 1883),
+                "user": u.username, "password": u.password, "tls": u.scheme == "mqtts"}
+
+    def _mqtt_client_new(self, mqtt, params):
+        try:
+            client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+        except (AttributeError, TypeError):  # paho 1.x
+            client = mqtt.Client()
+        if params["user"]:
+            client.username_pw_set(params["user"], params["password"])
+        if params["tls"]:
+            client.tls_set()
+        return client
+
+    def _mqtt_publish(self):
+        mqtt = self._mqtt_import()
+        if not mqtt:
+            return
+        params = self._mqtt_params()
+        if not params:
+            return
+        topic = self._resolve_vars(self.mqtt_topic.get().strip())
+        qos = int(self.mqtt_qos.get())
+        body = self._resolve_vars(self.body_raw.get("1.0", "end").rstrip("\n"))
+        if not topic:
+            messagebox.showinfo("MQTT", "ใส่ Topic ก่อน")
+            return
+        logger.info("MQTT: publish ไป topic='{}' qos={} ({} ตัวอักษร) ที่ {}:{}",
+                    topic, qos, len(body), params["host"], params["port"])
+        self.send_btn.configure(state="disabled", text="กำลังส่ง…")
+        self.status_label.configure(text="MQTT: กำลังส่ง…", text_color="orange")
+
+        def worker():
+            try:
+                client = self._mqtt_client_new(mqtt, params)
+                client.connect(params["host"], params["port"], keepalive=30)
+                client.loop_start()
+                info = client.publish(topic, body.encode("utf-8"), qos=qos)
+                info.wait_for_publish(timeout=10)
+                client.loop_stop()
+                client.disconnect()
+                logger.info("MQTT: publish สำเร็จ (mid={})", info.mid)
+                self.after(0, lambda: (
+                    self.status_label.configure(text="MQTT: Published ✓", text_color="#3fb950"),
+                    self._live_log("out", f"[{topic}] {body}")))
+            except Exception as e:
+                logger.exception("MQTT: publish ไม่สำเร็จ: {}", e)
+                self.after(0, lambda: self._show_error(f"MQTT: {e}"))
+            finally:
+                self.after(0, lambda: self.send_btn.configure(state="normal", text="Publish"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _mqtt_toggle_subscribe(self):
+        if self._mqtt_client is not None:
+            self._mqtt_stop_subscribe()
+        else:
+            self._mqtt_start_subscribe()
+
+    def _mqtt_start_subscribe(self):
+        mqtt = self._mqtt_import()
+        if not mqtt:
+            return
+        params = self._mqtt_params()
+        if not params:
+            return
+        topic = self._resolve_vars(self.mqtt_topic.get().strip())
+        qos = int(self.mqtt_qos.get())
+        if not topic:
+            messagebox.showinfo("MQTT", "ใส่ Topic ก่อน (ใช้ wildcard + และ # ได้)")
+            return
+        logger.info("MQTT: subscribe topic='{}' qos={} ที่ {}:{}", topic, qos,
+                    params["host"], params["port"])
+        self._live_clear()
+        self._live_log("system", f"กำลังเชื่อมต่อ {params['host']}:{params['port']} …")
+
+        def on_connect(client, userdata, flags, reason_code, properties=None):
+            logger.info("MQTT: เชื่อมต่อสำเร็จ (rc={}) — subscribe '{}'", reason_code, topic)
+            client.subscribe(topic, qos=qos)
+            self.after(0, lambda: (
+                self.aux_btn.configure(text="Unsubscribe"),
+                self.status_label.configure(text=f"MQTT: SUBSCRIBED '{topic}'", text_color="#3fb950"),
+                self._live_log("system", f"subscribe '{topic}' แล้ว — กำลังรอรับข้อความ")))
+
+        def on_message(client, userdata, msg):
+            text = msg.payload.decode("utf-8", errors="replace")
+            logger.debug("MQTT: ได้รับข้อความ topic='{}' ({} bytes)", msg.topic, len(msg.payload))
+            self.after(0, lambda: self._live_log("in", f"[{msg.topic}] {text}"))
+
+        def on_disconnect(client, userdata, *args):
+            logger.info("MQTT: ตัดการเชื่อมต่อ")
+
+        try:
+            client = self._mqtt_client_new(mqtt, params)
+            client.on_connect = on_connect
+            client.on_message = on_message
+            client.on_disconnect = on_disconnect
+            client.connect(params["host"], params["port"], keepalive=30)
+            client.loop_start()
+            self._mqtt_client = client
+        except Exception as e:
+            logger.exception("MQTT: subscribe ไม่สำเร็จ: {}", e)
+            self._live_log("system", f"ผิดพลาด: {e}")
+            self.status_label.configure(text="MQTT: ERROR", text_color="#f85149")
+
+    def _mqtt_stop_subscribe(self, silent=False):
+        client = self._mqtt_client
+        if client is None:
+            return
+        self._mqtt_client = None
+        try:
+            client.loop_stop()
+            client.disconnect()
+        except Exception as e:
+            logger.debug("MQTT stop error (ข้ามได้): {}", e)
+        self.aux_btn.configure(text="Subscribe")
+        self.status_label.configure(text="MQTT: หยุดรับแล้ว", text_color="gray")
+        if not silent:
+            logger.info("MQTT: ผู้ใช้สั่งหยุด subscribe")
 
     def _render_resp_body(self):
         text = self._last_resp_text
@@ -1492,7 +2240,17 @@ class PyManApp(ctk.CTk):
         for k, v in headers.items():
             parts.append(f"-H {shlex.quote(f'{k}: {v}')}")
         bt = self.body_type.get()
-        if bt == "SOAP":
+        if bt == "GraphQL":
+            payload = {"query": self.body_raw.get("1.0", "end").rstrip("\n")}
+            vars_text = self.gql_vars.get("1.0", "end").strip()
+            if vars_text:
+                try:
+                    payload["variables"] = json.loads(vars_text)
+                except json.JSONDecodeError:
+                    pass
+            parts.append(f"-H {shlex.quote('Content-Type: application/json')}")
+            parts.append(f"-d {shlex.quote(json.dumps(payload, ensure_ascii=False))}")
+        elif bt == "SOAP":
             for hk, hv in soap_headers(self.soap_version.get(), self.soap_action.get().strip()).items():
                 parts.append(f"-H {shlex.quote(f'{hk}: {hv}')}")
             body = self.body_raw.get("1.0", "end").strip()
@@ -1576,6 +2334,15 @@ class PyManApp(ctk.CTk):
             "body_form": self.body_form.to_list(),
             "soap_version": self.soap_version.get(),
             "soap_action": self.soap_action.get(),
+            "protocol": self.protocol_var.get(),
+            "gql_vars": self.gql_vars.get("1.0", "end").rstrip("\n"),
+            "grpc_service": self.grpc_service.get(),
+            "grpc_method": self.grpc_method.get(),
+            "grpc_tls": self.grpc_tls.get(),
+            "amqp_exchange": self.amqp_exchange.get(),
+            "amqp_routing": self.amqp_routing.get(),
+            "mqtt_topic": self.mqtt_topic.get(),
+            "mqtt_qos": self.mqtt_qos.get(),
             "pre_script": self.pre_script.get("1.0", "end").rstrip("\n"),
             "test_script": self.test_script.get("1.0", "end").rstrip("\n"),
         }
@@ -1766,6 +2533,17 @@ class PyManApp(ctk.CTk):
                 self.auth_vars[k].set(v)
         self.soap_version.set(req.get("soap_version", "SOAP 1.1"))
         self.soap_action.set(req.get("soap_action", ""))
+        self.protocol_var.set(req.get("protocol", "HTTP"))
+        self._on_protocol_change()
+        self.gql_vars.delete("1.0", "end")
+        self.gql_vars.insert("1.0", req.get("gql_vars", ""))
+        self.grpc_service.set(req.get("grpc_service", ""))
+        self.grpc_method.set(req.get("grpc_method", ""))
+        self.grpc_tls.set(req.get("grpc_tls", False))
+        self.amqp_exchange.set(req.get("amqp_exchange", ""))
+        self.amqp_routing.set(req.get("amqp_routing", ""))
+        self.mqtt_topic.set(req.get("mqtt_topic", ""))
+        self.mqtt_qos.set(req.get("mqtt_qos", "0"))
         self.body_type.set(req.get("body_type", "none"))
         self._render_body()
         self.body_raw.delete("1.0", "end")
@@ -1880,7 +2658,8 @@ class PyManApp(ctk.CTk):
         return result["value"]
 
     def _on_close(self):
-        logger.info("ปิดโปรแกรม {}", Program_Name)
+        logger.info("ปิดโปรแกรม {} — ตัดการเชื่อมต่อค้างทั้งหมด", Program_Name)
+        self._disconnect_all(silent=True)
         self.destroy()
 
 
