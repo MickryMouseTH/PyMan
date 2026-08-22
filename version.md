@@ -1,5 +1,19 @@
 # Version History — PyMan
 
+## v1.2.0 (2026-08-22)
+
+### เพิ่มการรองรับ SOAP API
+
+- Body type ใหม่ **"SOAP"** พร้อมแถบตั้งค่า: เลือกเวอร์ชัน **SOAP 1.1 / SOAP 1.2** และช่อง **SOAPAction**
+- ตั้ง header ให้ถูกต้องตามมาตรฐานอัตโนมัติ (ไม่ทับ header ที่ผู้ใช้ตั้งเอง):
+  - SOAP 1.1 → `Content-Type: text/xml; charset=utf-8` + header `SOAPAction: "..."`
+  - SOAP 1.2 → `Content-Type: application/soap+xml; charset=utf-8; action="..."`
+- ปุ่ม **ใส่ Template** — แทรกโครง SOAP envelope ตามเวอร์ชันที่เลือก (ใช้ `{{ตัวแปร}}` ใน envelope ได้)
+- เลือก SOAP แล้วเปลี่ยน method เป็น POST ให้อัตโนมัติ
+- Beautify/Minify และ syntax highlight (XML) ใช้ได้กับ body แบบ SOAP
+- ค่า SOAP version/action ถูกบันทึกไปกับ request ใน Collection/History และรวมใน Copy as cURL
+- ฝั่ง response รองรับอยู่แล้ว: มุมมองแยกฟิลด์ตัด namespace + ยุบ path ที่ซ้ำของ SOAP envelope
+
 ## v1.1.0 (2026-08-22)
 
 ### แก้ไข Bug (จากการตรวจสอบระบบทั้งหมด)

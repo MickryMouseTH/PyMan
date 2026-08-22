@@ -37,7 +37,7 @@ import customtkinter as ctk
 from LogLibrary import Load_Config, Loguru_Logging
 
 Program_Name = "PyMan"
-Program_Version = "1.1.0"
+Program_Version = "1.2.0"
 
 default_config = {
     "log_Level": "DEBUG",
@@ -316,6 +316,53 @@ def format_fields(text, kind):
             v = "true" if v else "false"
         lines.append(f"{str(k).ljust(width)} = {v}")
     return "\n".join(lines)
+
+
+# ---------- SOAP helper ----------
+
+SOAP_TEMPLATES = {
+    "SOAP 1.1": (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"\n'
+        '               xmlns:web="http://example.com/webservice">\n'
+        '  <soap:Header/>\n'
+        '  <soap:Body>\n'
+        '    <web:MethodName>\n'
+        '      <web:param1>{{value1}}</web:param1>\n'
+        '    </web:MethodName>\n'
+        '  </soap:Body>\n'
+        '</soap:Envelope>'
+    ),
+    "SOAP 1.2": (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"\n'
+        '               xmlns:web="http://example.com/webservice">\n'
+        '  <soap:Header/>\n'
+        '  <soap:Body>\n'
+        '    <web:MethodName>\n'
+        '      <web:param1>{{value1}}</web:param1>\n'
+        '    </web:MethodName>\n'
+        '  </soap:Body>\n'
+        '</soap:Envelope>'
+    ),
+}
+
+
+def soap_headers(version, action):
+    """คืน headers ที่ SOAP ต้องใช้ตามเวอร์ชัน
+    - SOAP 1.1: Content-Type: text/xml + header SOAPAction แยก
+    - SOAP 1.2: Content-Type: application/soap+xml (action อยู่ใน Content-Type)"""
+    headers = {}
+    if version == "SOAP 1.2":
+        ct = "application/soap+xml; charset=utf-8"
+        if action:
+            ct += f'; action="{action}"'
+        headers["Content-Type"] = ct
+    else:  # SOAP 1.1
+        headers["Content-Type"] = "text/xml; charset=utf-8"
+        if action:
+            headers["SOAPAction"] = f'"{action}"'
+    return headers
 
 
 # ---------- ตารางคีย์-ค่าที่แก้ไขได้ (customtkinter) ----------
@@ -834,11 +881,25 @@ class PyManApp(ctk.CTk):
         top = ctk.CTkFrame(parent, fg_color="transparent")
         top.pack(fill="x", pady=4, padx=4)
         self.body_type = tk.StringVar(value="none")
-        for label in ["none", "raw (JSON)", "raw (XML)", "raw (Text)", "form-data", "x-www-form-urlencoded"]:
+        for label in ["none", "raw (JSON)", "raw (XML)", "raw (Text)", "SOAP",
+                      "form-data", "x-www-form-urlencoded"]:
             ctk.CTkRadioButton(top, text=label, value=label, variable=self.body_type,
-                               command=self._render_body).pack(side="left", padx=4)
+                               command=self._render_body, width=60).pack(side="left", padx=4)
         ctk.CTkButton(top, text="Beautify", width=80, command=self._beautify_body).pack(side="right", padx=2)
         ctk.CTkButton(top, text="Minify", width=70, command=self._minify_body).pack(side="right", padx=2)
+
+        # แถบตั้งค่า SOAP (แสดงเฉพาะเมื่อเลือก body แบบ SOAP)
+        self.soap_bar = ctk.CTkFrame(parent, fg_color="transparent")
+        ctk.CTkLabel(self.soap_bar, text="Version:").pack(side="left", padx=(4, 2))
+        self.soap_version = tk.StringVar(value="SOAP 1.1")
+        ctk.CTkOptionMenu(self.soap_bar, variable=self.soap_version, width=110,
+                          values=["SOAP 1.1", "SOAP 1.2"]).pack(side="left", padx=2)
+        ctk.CTkLabel(self.soap_bar, text="SOAPAction:").pack(side="left", padx=(10, 2))
+        self.soap_action = tk.StringVar()
+        ctk.CTkEntry(self.soap_bar, textvariable=self.soap_action,
+                     placeholder_text="http://example.com/MethodName").pack(side="left", fill="x", expand=True, padx=2)
+        ctk.CTkButton(self.soap_bar, text="ใส่ Template", width=100,
+                      command=self._insert_soap_template).pack(side="left", padx=(6, 4))
 
         self.body_container = ctk.CTkFrame(parent, fg_color="transparent")
         self.body_container.pack(fill="both", expand=True, padx=4, pady=4)
@@ -850,24 +911,44 @@ class PyManApp(ctk.CTk):
     def _render_body(self):
         for w in self.body_container.winfo_children():
             w.pack_forget()
+        self.soap_bar.pack_forget()
         t = self.body_type.get()
         logger.debug("สลับ body type เป็น: {}", t)
-        if t.startswith("raw"):
+        if t == "SOAP":
+            self.soap_bar.pack(fill="x", padx=4, pady=(0, 2), before=self.body_container)
+            self.body_raw.pack(fill="both", expand=True)
+            # SOAP ต้องส่งแบบ POST เสมอ — สลับให้อัตโนมัติ
+            if self.method_var.get() != "POST":
+                self.method_var.set("POST")
+                logger.info("เลือก SOAP: เปลี่ยน method เป็น POST อัตโนมัติ")
+        elif t.startswith("raw"):
             self.body_raw.pack(fill="both", expand=True)
         elif t in ("form-data", "x-www-form-urlencoded"):
             self.body_form.pack(fill="both", expand=True)
+
+    def _insert_soap_template(self):
+        """แทรกโครง SOAP envelope ตามเวอร์ชันที่เลือก"""
+        current = self.body_raw.get("1.0", "end").strip()
+        if current and not messagebox.askyesno("Template", "มีข้อมูลใน body อยู่แล้ว แทนที่ด้วย template?"):
+            return
+        version = self.soap_version.get()
+        self.body_raw.delete("1.0", "end")
+        self.body_raw.insert("1.0", SOAP_TEMPLATES[version])
+        self.body_raw.highlight("xml")
+        logger.info("แทรก SOAP template ({})", version)
 
     def _body_kind(self):
         t = self.body_type.get()
         if "JSON" in t:
             return "json"
-        if "XML" in t:
+        if "XML" in t or t == "SOAP":
             return "xml"
         return "auto"
 
     def _beautify_body(self):
-        if not self.body_type.get().startswith("raw"):
-            messagebox.showinfo("Beautify", "ใช้ได้เฉพาะ body แบบ raw (JSON/XML) เท่านั้น")
+        bt = self.body_type.get()
+        if not (bt.startswith("raw") or bt == "SOAP"):
+            messagebox.showinfo("Beautify", "ใช้ได้เฉพาะ body แบบ raw (JSON/XML) หรือ SOAP เท่านั้น")
             return
         text = self.body_raw.get("1.0", "end").rstrip("\n")
         try:
@@ -881,7 +962,8 @@ class PyManApp(ctk.CTk):
         logger.info("จัดรูปแบบ request body ({}) สำเร็จ", kind)
 
     def _minify_body(self):
-        if not self.body_type.get().startswith("raw"):
+        bt = self.body_type.get()
+        if not (bt.startswith("raw") or bt == "SOAP"):
             return
         text = self.body_raw.get("1.0", "end").rstrip("\n")
         if not text.strip():
@@ -1148,6 +1230,8 @@ class PyManApp(ctk.CTk):
             "body_type": self.body_type.get(),
             "body_raw": self.body_raw.get("1.0", "end").rstrip("\n"),
             "body_form": self.body_form.get_pairs(),
+            "soap_version": self.soap_version.get(),
+            "soap_action": self.soap_action.get().strip(),
             "pre_code": self.pre_script.get("1.0", "end").strip(),
             "test_code": self.test_script.get("1.0", "end").strip(),
             "timeout": timeout,
@@ -1227,6 +1311,16 @@ class PyManApp(ctk.CTk):
                     data = raw.encode("utf-8")
                     if not self._has_header(headers, "Content-Type"):
                         headers["Content-Type"] = "application/xml"
+            elif bt == "SOAP":
+                raw = self._resolve_vars(snap["body_raw"])
+                if raw:
+                    data = raw.encode("utf-8")
+                action = self._resolve_vars(snap.get("soap_action", ""))
+                for hk, hv in soap_headers(snap.get("soap_version", "SOAP 1.1"), action).items():
+                    if not self._has_header(headers, hk):
+                        headers[hk] = hv
+                logger.debug("[{}] SOAP {} action='{}'", req_id,
+                             snap.get("soap_version"), action or "-")
             elif bt == "raw (Text)":
                 data = self._resolve_vars(snap["body_raw"]).encode("utf-8")
             elif bt == "x-www-form-urlencoded":
@@ -1398,7 +1492,13 @@ class PyManApp(ctk.CTk):
         for k, v in headers.items():
             parts.append(f"-H {shlex.quote(f'{k}: {v}')}")
         bt = self.body_type.get()
-        if bt.startswith("raw"):
+        if bt == "SOAP":
+            for hk, hv in soap_headers(self.soap_version.get(), self.soap_action.get().strip()).items():
+                parts.append(f"-H {shlex.quote(f'{hk}: {hv}')}")
+            body = self.body_raw.get("1.0", "end").strip()
+            if body:
+                parts.append(f"-d {shlex.quote(body)}")
+        elif bt.startswith("raw"):
             body = self.body_raw.get("1.0", "end").strip()
             if body:
                 parts.append(f"-d {shlex.quote(body)}")
@@ -1474,6 +1574,8 @@ class PyManApp(ctk.CTk):
             "body_type": self.body_type.get(),
             "body_raw": self.body_raw.get("1.0", "end").rstrip("\n"),
             "body_form": self.body_form.to_list(),
+            "soap_version": self.soap_version.get(),
+            "soap_action": self.soap_action.get(),
             "pre_script": self.pre_script.get("1.0", "end").rstrip("\n"),
             "test_script": self.test_script.get("1.0", "end").rstrip("\n"),
         }
@@ -1662,6 +1764,8 @@ class PyManApp(ctk.CTk):
         for k, v in req.get("auth", {}).items():
             if k in self.auth_vars:
                 self.auth_vars[k].set(v)
+        self.soap_version.set(req.get("soap_version", "SOAP 1.1"))
+        self.soap_action.set(req.get("soap_action", ""))
         self.body_type.set(req.get("body_type", "none"))
         self._render_body()
         self.body_raw.delete("1.0", "end")

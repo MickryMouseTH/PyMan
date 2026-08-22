@@ -9,7 +9,8 @@ UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/
 ## ฟีเจอร์
 
 - **HTTP ทุก method** — GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS
-- **Request** — Query Params, Headers, Body (raw JSON / raw XML / raw Text, form-data, x-www-form-urlencoded) พร้อมปุ่ม Beautify / Minify
+- **Request** — Query Params, Headers, Body (raw JSON / raw XML / raw Text / SOAP, form-data, x-www-form-urlencoded) พร้อมปุ่ม Beautify / Minify
+- **SOAP API** — เลือกเวอร์ชัน SOAP 1.1 / 1.2, ช่อง SOAPAction, ปุ่มแทรก Template envelope — ตั้ง `Content-Type` และ `SOAPAction` header ให้ถูกต้องตามมาตรฐานอัตโนมัติ
 - **Authorization** — No Auth, Bearer Token, Basic Auth, API Key (Header หรือ Query Params)
 - **Scripts แบบ Postman** — Pre-request Script และ Tests เขียนเป็น Python ผ่าน object `pm`
   ```python
