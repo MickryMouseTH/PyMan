@@ -2,7 +2,7 @@
 
 <img src="AppLogo.png" width="80" alt="PyMan Logo">
 
-**PyMan** — โปรแกรมทดสอบ API แบบ Postman เขียนด้วย Python ทำงานในเครื่องทั้งหมด **ไม่ต้อง login / ไม่ต้องต่ออินเทอร์เน็ตเพื่อใช้งานตัวโปรแกรม**
+**PyMan** — โปรแกรมทดสอบ API เขียนด้วย Python ทำงานในเครื่องทั้งหมด **ไม่ต้อง login / ไม่ต้องต่ออินเทอร์เน็ตเพื่อใช้งานตัวโปรแกรม**
 
 UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/CustomTkinter) รองรับธีมสว่าง/มืด และบันทึก log การทำงานอย่างละเอียดทุกขั้นตอนด้วย LogLibrary (loguru)
 
