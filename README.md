@@ -28,16 +28,41 @@ UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/
   - **Pretty** — จัดรูปแบบ JSON/XML + ระบายสี syntax + เลขบรรทัด และ**แกะ JSON/XML ที่ซ้อนอยู่ในสตริง**ให้อัตโนมัติ (เช่น SOAP ที่ฝังใน JSON)
   - **แยกฟิลด์ (Fields)** — แผ่ทุกฟิลด์เป็น `path = value` บรรทัดละฟิลด์ ตัด XML namespace และยุบ path ที่ซ้ำให้อ่านง่าย
   - **Raw** — ข้อมูลดิบตามจริง
-- **Collections** — บันทึก request เป็นชุด หลาย Collection, เปลี่ยนชื่อ/ลบ/คลิกขวา, Import/Export เป็น JSON
+- **แท็บ Response** — Body, Headers, Cookies, Test Results และปุ่ม Save Body บันทึก body ลงไฟล์
+- **Collections** — บันทึก request เป็นชุด หลาย Collection (ชั้นเดียว ไม่มีโฟลเดอร์ซ้อน), เปลี่ยนชื่อ/ลบ/คลิกขวา
+- **Import / Export** — ดูหัวข้อ [Import / Export](#import--export) ด้านล่าง (รองรับไฟล์จาก Postman)
 - **History** — เก็บ 50 request ล่าสุดอัตโนมัติ โหลดกลับมาใช้ได้
 - **Copy as cURL / Import from cURL**
 - **คีย์ลัด copy/paste ใช้ได้ทุกภาษา** — Ctrl/Cmd + C, V, X, A ทำงานแม้แป้นพิมพ์เป็นภาษาไทย (จับที่ physical keycode)
 - **ธีมสว่าง/มืด** — จำค่าที่เลือกไว้
 - ตั้งค่าการส่ง (แท็บ Settings): Timeout, Verify SSL, Follow Redirect
 
+## Import / Export
+
+ปุ่ม **Export** บันทึก collections และ environments ทั้งหมดเป็นไฟล์ JSON ไฟล์เดียว
+ปุ่ม **Import** รับไฟล์ JSON ได้ 4 แบบ โดยตรวจรูปแบบให้อัตโนมัติ:
+
+| ไฟล์ | ผลที่ได้ |
+|---|---|
+| ไฟล์ที่ PyMan export เอง | collections ถูกเพิ่มต่อท้าย, environment ชื่อซ้ำถูกเขียนทับ |
+| Postman Collection v2.0 / v2.1 | เป็น 1 collection ชื่อเดียวกับใน Postman |
+| Postman Environment | เป็น 1 environment |
+| Postman data dump (`collections` + `environments`) | แปลงทุก collection แบบ v2.x และทุก environment |
+
+ข้อจำกัดเมื่อ Import จาก Postman (หลัง Import จะมีหน้าต่างสรุปจำนวนที่นำเข้าและรายการที่ถูกข้าม):
+
+- **โฟลเดอร์ซ้อน** ถูกแผ่เป็นชั้นเดียว ชื่อ request จะเป็น `Folder / Sub / ชื่อ`
+- **Auth** รองรับ Bearer, Basic, API Key, No Auth (สืบทอดจากโฟลเดอร์/collection ให้) — แบบอื่นเช่น OAuth 2.0, Digest จะกลายเป็น No Auth
+- **Script** ของ Postman เป็น JavaScript รันใน PyMan ไม่ได้ จึงนำเข้าเป็น comment ทั้งหมด ต้องเขียนใหม่เป็น Python
+- **Body** รองรับ raw, urlencoded, form-data (เฉพาะช่องข้อความ), GraphQL — ไฟล์แนบและ body แบบ file/binary ถูกข้าม
+- **ตัวแปรระดับ collection** กลายเป็น environment ชื่อเดียวกับ collection
+- **Environment จาก Postman ที่ชื่อซ้ำ** ของเดิมจะถูกตั้งชื่อ `ชื่อ (2)` ไม่เขียนทับ และ environment ที่ใช้งานอยู่ไม่ถูกเปลี่ยน
+- ตัวอย่าง response ที่บันทึกไว้ (saved examples), คำอธิบาย และ collection แบบเก่า v1 ไม่ถูกนำเข้า
+- ตัวแปร dynamic ของ Postman เช่น `{{$guid}}`, `{{$timestamp}}` ไม่รองรับ จะถูกส่งเป็นข้อความตามเดิม
+
 ## การติดตั้งและใช้งาน
 
-ต้องมี Python 3.10 ขึ้นไป
+ต้องมี Python 3.10 ขึ้นไป **ที่มี Tk (`tkinter`)**
 
 ### macOS / Linux
 
@@ -47,6 +72,13 @@ UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/
 
 สคริปต์จะตรวจและติดตั้ง dependencies ให้อัตโนมัติ (`requests`, `loguru`, `customtkinter`, `pillow` + ไลบรารีโปรโตคอล) แล้วเปิดโปรแกรม
 
+`Run.sh` ใช้คำสั่ง `python3` ของเครื่อง ถ้า Python ตัวนั้นไม่มี Tk (เช่น Python บางเวอร์ชันจาก Homebrew) โปรแกรมจะเปิดไม่ได้
+ให้ระบุ Python ที่มี Tk เอง เช่น Python ที่ `build_mac.sh` เตรียมไว้:
+
+```bash
+PYTHON=.venv-build/bin/python ./Run.sh
+```
+
 ### รันตรงๆ
 
 ```bash
@@ -55,14 +87,23 @@ pip install requests loguru customtkinter pillow \
 python3 pyman.py
 ```
 
-### รันชุดทดสอบ (ต้องมี Docker)
+### รันชุดทดสอบ
+
+ทดสอบ Import/Export (ไม่ต้องมี Docker และไม่ต้องมีหน้าจอ — ใช้ Python ตัวเดียวกับที่รันโปรแกรมได้):
+
+```bash
+.venv-build/bin/python -m unittest tests.test_import_export
+```
+
+ทดสอบโปรโตคอลกับบริการจริง (ต้องมี Docker, อินเทอร์เน็ต และแพ็กเกจ `grpcio-health-checking`):
 
 ```bash
 ./tests/run_tests.sh
 ```
 
 สคริปต์จะเปิด Mosquitto (MQTT) + RabbitMQ ด้วย Docker, เปิด gRPC test server
-แล้วทดสอบ "ส่ง+รับ" กับบริการจริงครบทุกโปรโตคอลอัตโนมัติ พร้อมเก็บกวาดให้เมื่อจบ
+แล้วทดสอบ "ส่ง+รับ" กับบริการจริงครบทุกโปรโตคอลอัตโนมัติ (HTTP ใช้ httpbin.org, WebSocket ใช้ echo server สาธารณะ) พร้อมเก็บกวาดให้เมื่อจบ
+เลือก Python ได้ด้วย `PYTHON=...` เช่น `PYTHON=.venv-build/bin/python ./tests/run_tests.sh`
 
 ### Build เป็น .exe (Windows)
 
@@ -104,6 +145,8 @@ build ภายใน Docker (`ubuntu:22.04`, linux/amd64) ได้ `dist/linux
 | `build_linux.sh` | สคริปต์ build สำหรับ Ubuntu ผ่าน Docker (PyInstaller) |
 | `build_windows_docker.sh` | สคริปต์ build .exe จาก macOS/Linux ผ่าน Docker + Wine (ทางเลือกเสริม) |
 | `AppLogo.png` | โลโก้โปรแกรม |
+| `tests/` | ชุดทดสอบ (`test_import_export.py`, `integration_test.py` + `run_tests.sh`) |
+| `version.md` | ประวัติเวอร์ชัน |
 
 ข้อมูลทั้งหมดของโปรแกรมเก็บที่ `~/.pyman/` (บน Windows คือ `%USERPROFILE%\.pyman\`):
 
@@ -137,7 +180,7 @@ build ภายใน Docker (`ubuntu:22.04`, linux/amd64) ได้ `dist/linux
 - **INFO** — เปิด/ปิดโปรแกรม, ส่ง request (method/URL), ผล response (status/เวลา/ขนาด), ผล tests, บันทึก/โหลด/ลบ collection, เปลี่ยน environment/ธีม, import/export
 - **DEBUG** — รายละเอียดภายใน: headers/params ที่ส่ง, body type, การแทนค่าตัวแปร `{{var}}`, การสลับมุมมอง, คีย์ลัด, การอ่าน/เขียนไฟล์
 - **WARNING** — ค่าที่ไม่ถูกต้องแต่โปรแกรมจัดการต่อได้ (เช่น timeout ผิดรูปแบบ, JSON ไม่ valid)
-- **ERROR / EXCEPTION** — request ล้มเหลว (timeout, SSL, เชื่อมต่อไม่ได้), script ผิดพลาด พร้อม stack trace
+- **ERROR / EXCEPTION** — request ล้มเหลว (timeout, SSL, เชื่อมต่อไม่ได้), script ผิดพลาด, บันทึกไฟล์ไม่สำเร็จ, ข้อผิดพลาดจากการกดปุ่มในหน้าจอ พร้อม stack trace
 
 ไฟล์ log rotate เมื่อเกินขนาดที่ตั้ง (`Log_Size`) ไฟล์เก่าถูก zip และลบเมื่อเกินจำนวนวันที่กำหนด (`log_Backup`) — แสดงบน console ด้วยเมื่อรันจาก terminal
 
