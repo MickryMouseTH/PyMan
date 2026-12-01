@@ -1,5 +1,43 @@
 # Version History — PyMan
 
+## v1.4.0 (2026-11-22)
+
+### เลิกใช้ LogLibrary — ตั้ง logging ด้วย loguru ภายใน `pyman.py`
+
+- config และ log ย้ายไปอยู่ที่ `~/.pyman/` (`config.json`, `logs/PyMan.log`) — ไม่เขียนข้างไฟล์โปรแกรมอีกต่อไป
+  (จำเป็นสำหรับ `.app` บน macOS และ Program Files บน Windows) — `PyMan_config.json` เดิมไม่ถูกอ่านแล้ว
+- log rotate ตามขนาด, zip, เก็บตามจำนวนวัน; แสดงบน console เมื่อมี console
+- ไม่ต้องใช้ `cryptography` แล้ว
+
+### UI ใหม่
+
+- ชุดสีใหม่ทั้งธีมสว่าง/มืด (กำหนดใน `THEMES` ที่เดียว), การ์ดมุมโค้ง, ระยะห่างสม่ำเสมอ
+- แถบ URL แบบการ์ด: protocol | method (สีตาม method) | URL | Send | บันทึก | เมนู cURL
+- ป้ายสถานะ response แบบ pill สีตาม status code (2xx/3xx/4xx/5xx)
+- Sidebar Treeview แบบเรียบ แถวสูง สี method ในแต่ละ request, จำสถานะเปิด/ปิดของ collection
+- เลือก body type จาก dropdown, แท็บ Settings (Timeout / Verify SSL / Follow Redirect)
+- ฟอนต์ตามระบบ (macOS / Windows: Leelawadee UI / Linux: Noto Sans Thai ฯลฯ) รองรับภาษาไทย
+
+### แก้บั๊ก
+
+- error ของ HTTP/gRPC/RabbitMQ/MQTT ไม่แสดงบนหน้าจอ (lambda อ้างตัวแปร exception หลัง except จบ → NameError)
+- Cmd+V / Ctrl+V วางข้อความซ้ำสองครั้งเมื่อแป้นเป็นภาษาอังกฤษ
+- body ว่างถูกมองว่าเป็น JSON; ฟิลด์ที่เป็น `{}`/`[]` หายจากมุมมอง Fields
+- form-data ส่งเป็น urlencoded แทน multipart
+- การแทนค่า `{{var}}` ที่อ้างตัวแปรอื่นให้ผลต่างกันตามลำดับตัวแปร
+- สร้าง environment ชื่อซ้ำทำให้ตัวแปรเดิมหาย; ลบ environment ที่ใช้งานอยู่แล้ว active ยังชี้ชื่อเดิม
+- WebSocket/RabbitMQ: event ของการเชื่อมต่อเก่าไปเปลี่ยนปุ่ม/สถานะของโปรโตคอลปัจจุบัน, consumer ซ้อน, connection ไม่ถูกปิด
+- MQTT: broker ปฏิเสธการเชื่อมต่อแต่ขึ้นว่า SUBSCRIBED
+- Copy as cURL ไม่ใส่ query params; Import cURL ไม่สลับกลับเป็น HTTP, ไม่ล้าง body เดิม, ทิ้ง `-u`, อ่านค่าของ `-o`/`-A` เป็น URL
+- ไฟล์ข้อมูลเขียนแบบ atomic; ไฟล์ JSON ที่เสียถูกสำรองไว้ก่อน (ไม่ถูกเขียนทับด้วยค่าว่าง)
+- Export แจ้งว่าสำเร็จแม้เขียนไฟล์ไม่ได้; Import ไฟล์เสียแจ้งว่าสำเร็จ
+- กด Enter ที่ช่อง URL ระหว่างรอ response ส่งซ้ำได้; timeout ผิดรูปแบบทำให้ gRPC พัง
+- `tests/run_tests.sh` ใช้ไม่ได้เมื่อ path มีช่องว่าง
+
+### Build
+
+- `build_mac.sh` → `dist/PyMan.app`, `build_linux.sh` → `dist/linux/` (Docker), `build.bat` → `dist\windows\PyMan.exe`
+
 ## v1.3.0 (2026-08-22)
 
 ### รองรับหลายโปรโตคอล — ทุกตัวเป็นได้ทั้ง "ตัวส่ง" และ "ตัวรับ"

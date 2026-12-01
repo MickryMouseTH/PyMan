@@ -4,7 +4,7 @@
 
 **PyMan** — โปรแกรมทดสอบ API เขียนด้วย Python ทำงานในเครื่องทั้งหมด **ไม่ต้อง login / ไม่ต้องต่ออินเทอร์เน็ตเพื่อใช้งานตัวโปรแกรม**
 
-UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/CustomTkinter) รองรับธีมสว่าง/มืด และบันทึก log การทำงานอย่างละเอียดทุกขั้นตอนด้วย LogLibrary (loguru)
+UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/CustomTkinter) รองรับธีมสว่าง/มืด และบันทึก log การทำงานอย่างละเอียดทุกขั้นตอนด้วย loguru
 
 ## ฟีเจอร์
 
@@ -33,7 +33,7 @@ UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/
 - **Copy as cURL / Import from cURL**
 - **คีย์ลัด copy/paste ใช้ได้ทุกภาษา** — Ctrl/Cmd + C, V, X, A ทำงานแม้แป้นพิมพ์เป็นภาษาไทย (จับที่ physical keycode)
 - **ธีมสว่าง/มืด** — จำค่าที่เลือกไว้
-- ตั้งค่าต่อ request: Timeout, Verify SSL, Follow Redirect
+- ตั้งค่าการส่ง (แท็บ Settings): Timeout, Verify SSL, Follow Redirect
 
 ## การติดตั้งและใช้งาน
 
@@ -45,12 +45,12 @@ UI สร้างด้วย [customtkinter](https://github.com/TomSchimansky/
 ./Run.sh
 ```
 
-สคริปต์จะตรวจและติดตั้ง dependencies ให้อัตโนมัติ (`requests`, `loguru`, `customtkinter`, `pillow`, `cryptography`) แล้วเปิดโปรแกรม
+สคริปต์จะตรวจและติดตั้ง dependencies ให้อัตโนมัติ (`requests`, `loguru`, `customtkinter`, `pillow` + ไลบรารีโปรโตคอล) แล้วเปิดโปรแกรม
 
 ### รันตรงๆ
 
 ```bash
-pip install requests loguru customtkinter pillow cryptography \
+pip install requests loguru customtkinter pillow \
     websocket-client grpcio grpcio-reflection pika paho-mqtt
 python3 pyman.py
 ```
@@ -70,23 +70,52 @@ python3 pyman.py
 build.bat
 ```
 
-ได้ไฟล์ `dist\PyMan.exe` (รวม dependencies ทั้งหมดในไฟล์เดียว) — ถ้ามี `AppLogo.ico` ในโฟลเดอร์จะถูกใช้เป็นไอคอนของ .exe อัตโนมัติ
+ได้ไฟล์ `dist\windows\PyMan.exe` (รวม dependencies ทั้งหมดในไฟล์เดียว) — ไอคอนสร้างจาก `AppLogo.png` อัตโนมัติ (หรือใช้ `AppLogo.ico` ถ้ามี)
+
+ถ้าไม่มีเครื่อง Windows: `./build_windows_docker.sh` จะ build `dist/windows/PyMan.exe` (x86-64) จาก macOS/Linux
+ผ่าน Docker + Wine (`tobix/pywine`) — เป็นทางเลือกเสริม ไฟล์ที่ได้ยังไม่ผ่านการทดสอบบน Windows จริง แนะนำ `build.bat` เป็นหลัก
+
+### Build เป็น .app (macOS)
+
+```bash
+./build_mac.sh
+```
+
+ได้ `dist/PyMan.app` (แบบ onedir — เปิดเร็ว) สคริปต์สร้าง virtualenv `.venv-build/` เอง และถ้าเครื่องไม่มี Python ที่มี Tk
+จะใช้ `uv` ดาวน์โหลด Python 3.13 มาไว้ใน `.build-python/` (ไม่แตะ Python ของระบบ)
+
+### Build สำหรับ Ubuntu desktop (Linux x86_64)
+
+```bash
+./build_linux.sh
+```
+
+build ภายใน Docker (`ubuntu:22.04`, linux/amd64) ได้ `dist/linux/PyMan` + `PyMan.desktop` + `pyman.png`
+รันได้บน Ubuntu 22.04 ขึ้นไป — ควรมีฟอนต์ไทย (`fonts-thai-tlwg` หรือ `fonts-noto-core`)
 
 ## โครงสร้างไฟล์
 
 | ไฟล์ | หน้าที่ |
 |---|---|
 | `pyman.py` | ตัวโปรแกรมหลัก |
-| `LogLibrary.py` | ไลบรารีบันทึก log (loguru) — rotate รายวัน/ตามขนาด, zip, เก็บ 90 วัน |
 | `Run.sh` | สคริปต์รันบน macOS/Linux |
 | `build.bat` | สคริปต์ build .exe บน Windows (PyInstaller) |
+| `build_mac.sh` | สคริปต์ build .app บน macOS (PyInstaller) |
+| `build_linux.sh` | สคริปต์ build สำหรับ Ubuntu ผ่าน Docker (PyInstaller) |
+| `build_windows_docker.sh` | สคริปต์ build .exe จาก macOS/Linux ผ่าน Docker + Wine (ทางเลือกเสริม) |
 | `AppLogo.png` | โลโก้โปรแกรม |
-| `PyMan_config.json` | ไฟล์ตั้งค่า (สร้างอัตโนมัติเมื่อรันครั้งแรก) |
-| `logs/PyMan.log` | ไฟล์ log (สร้างอัตโนมัติ) |
 
-ข้อมูลผู้ใช้ (collections, history, environments, ธีมที่เลือก) เก็บที่ `~/.pyman/`
+ข้อมูลทั้งหมดของโปรแกรมเก็บที่ `~/.pyman/` (บน Windows คือ `%USERPROFILE%\.pyman\`):
 
-## การตั้งค่า (`PyMan_config.json`)
+| ไฟล์ | หน้าที่ |
+|---|---|
+| `config.json` | ไฟล์ตั้งค่า (สร้างอัตโนมัติเมื่อรันครั้งแรก) |
+| `logs/PyMan.log` | ไฟล์ log |
+| `collections.json`, `history.json`, `environments.json`, `settings.json` | ข้อมูลผู้ใช้ (collections, history, environments, ธีมที่เลือก) |
+
+> ตั้งแต่ v1.4.0 ไม่อ่าน `PyMan_config.json` / `logs/` ข้างไฟล์โปรแกรมแล้ว — ถ้าเคยแก้ค่าไว้ ให้คัดลอกค่าไปใส่ `~/.pyman/config.json`
+
+## การตั้งค่า (`~/.pyman/config.json`)
 
 ```json
 {
@@ -103,14 +132,14 @@ build.bat
 
 ## Logging
 
-โปรแกรมบันทึก log ทุกการทำงานลง `logs/PyMan.log` ตามระดับ:
+โปรแกรมบันทึก log ทุกการทำงานลง `~/.pyman/logs/PyMan.log` ตามระดับ:
 
 - **INFO** — เปิด/ปิดโปรแกรม, ส่ง request (method/URL), ผล response (status/เวลา/ขนาด), ผล tests, บันทึก/โหลด/ลบ collection, เปลี่ยน environment/ธีม, import/export
 - **DEBUG** — รายละเอียดภายใน: headers/params ที่ส่ง, body type, การแทนค่าตัวแปร `{{var}}`, การสลับมุมมอง, คีย์ลัด, การอ่าน/เขียนไฟล์
 - **WARNING** — ค่าที่ไม่ถูกต้องแต่โปรแกรมจัดการต่อได้ (เช่น timeout ผิดรูปแบบ, JSON ไม่ valid)
 - **ERROR / EXCEPTION** — request ล้มเหลว (timeout, SSL, เชื่อมต่อไม่ได้), script ผิดพลาด พร้อม stack trace
 
-ไฟล์ log rotate ทุกวันเวลา 00:00:01 และเมื่อเกินขนาดที่ตั้ง ไฟล์เก่าถูก zip และลบเมื่อเกินจำนวนวันที่กำหนด
+ไฟล์ log rotate เมื่อเกินขนาดที่ตั้ง (`Log_Size`) ไฟล์เก่าถูก zip และลบเมื่อเกินจำนวนวันที่กำหนด (`log_Backup`) — แสดงบน console ด้วยเมื่อรันจาก terminal
 
 ## เวอร์ชัน
 
