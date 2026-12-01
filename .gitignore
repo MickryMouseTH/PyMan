@@ -3,15 +3,20 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Log และไฟล์ที่โปรแกรมสร้างตอนรัน (เฉพาะเครื่อง)
+# Log/config ของเวอร์ชันเก่า (ตั้งแต่ v1.4.0 ย้ายไปอยู่ที่ ~/.pyman/ แล้ว)
 logs/
 PyMan_config.json
 *.key
 
-# PyInstaller build
+# PyInstaller build (macOS / Linux / Windows แยกโฟลเดอร์ย่อย)
 build/
 dist/
 *.spec
+
+# virtualenv / Python ที่ใช้ build
+.venv/
+.venv-build/
+.build-python/
 
 # macOS
 .DS_Store

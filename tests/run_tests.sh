@@ -21,7 +21,7 @@ echo "broker เริ่มแล้ว (RabbitMQ ใช้เวลา boot �
 
 echo "=== เปิด gRPC test server ==="
 PYTHON="${PYTHON:-python3}"
-$PYTHON grpc_test_server.py &
+"$PYTHON" grpc_test_server.py &
 GRPC_PID=$!
 sleep 2
 
@@ -33,5 +33,5 @@ cleanup() {
 trap cleanup EXIT
 
 echo "=== รัน integration test ==="
-$PYTHON integration_test.py
+"$PYTHON" integration_test.py
 exit $?
